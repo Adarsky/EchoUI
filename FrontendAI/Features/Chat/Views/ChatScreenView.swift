@@ -34,7 +34,6 @@ struct ChatScreenView: View {
                 }
                 .defaultScrollAnchor(.bottom, for: .alignment)
                 .scrollDismissesKeyboard(.interactively)
-                .scrollEdgeEffectStyle(.soft, for: .bottom)
                 .safeAreaBar(edge: .bottom, spacing: 0) {
                     ChatComposerDock(
                         composer: model.composer,
@@ -42,6 +41,7 @@ struct ChatScreenView: View {
                         actions: actions.composer
                     )
                 }
+                .scrollEdgeEffectStyle(composerEdgeEffectStyle, for: .bottom)
                 .onScrollGeometryChange(for: ChatScrollMetrics.self) { geometry in
                     ChatScrollMetrics(geometry: geometry)
                 } action: { previous, current in
@@ -62,6 +62,16 @@ struct ChatScreenView: View {
 
     private var messageIDs: [UUID] {
         model.messages.map(\.id)
+    }
+
+    private var composerEdgeEffectStyle: ScrollEdgeEffectStyle {
+        // iOS 27 can render .soft as transparent above a custom safeAreaBar
+        // (FB23086400). Keep the native edge treatment visible on that OS.
+        if #available(iOS 27.0, *) {
+            .hard
+        } else {
+            .soft
+        }
     }
 
     private var bottomAnchor: some View {
