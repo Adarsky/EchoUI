@@ -18,7 +18,7 @@ struct ChatMarkdownCodeView: View {
                     .accessibilityIdentifier("markdown.copy-code")
             }
             ScrollView(.horizontal) {
-                Text(verbatim: code)
+                ChatMarkdownInlineText(text: AttributedString(code))
                     .font(.system(.body, design: .monospaced))
                     .fixedSize(horizontal: true, vertical: true)
                     .textSelection(.enabled)

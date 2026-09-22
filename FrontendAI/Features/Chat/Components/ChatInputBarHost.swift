@@ -15,6 +15,7 @@ struct ChatInputBarHost: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: UIHostingController<ChatInputBar>, context: Context) {
         controller.rootView = inputBar
+        controller.view.invalidateIntrinsicContentSize()
     }
 
     func sizeThatFits(

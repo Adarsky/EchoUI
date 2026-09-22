@@ -1,6 +1,6 @@
 import Foundation
 
-/// Compile with the four parser/model files listed in Documentation/Markdown.md.
+/// Compile with the parser/model files listed in Documentation/Markdown.md.
 @main
 struct MarkdownBenchmark {
     static func main() {
@@ -9,13 +9,13 @@ struct MarkdownBenchmark {
         }.joined()
         let clock = ContinuousClock()
         var renderer = ChatMarkdownRenderer()
-        _ = renderer.render(history)
+        _ = renderer.render(history, isStreaming: true)
         let initialBytes = renderer.parsedByteCount
         var source = history
         let incrementalTime = clock.measure {
             for number in 1...100 {
                 source += "Update \(number) with **formatting**.\n\n"
-                _ = renderer.render(source)
+                _ = renderer.render(source, isStreaming: true)
             }
         }
         let incrementalBytes = renderer.parsedByteCount - initialBytes
@@ -33,7 +33,7 @@ struct MarkdownBenchmark {
 
         let parseCount = renderer.parseCount
         let idleTime = clock.measure {
-            for _ in 0..<1_000 { _ = renderer.render(source) }
+            for _ in 0..<1_000 { _ = renderer.render(source, isStreaming: true) }
         }
         print("1,000 unchanged reads: \(idleTime), \(renderer.parseCount - parseCount) parses")
     }

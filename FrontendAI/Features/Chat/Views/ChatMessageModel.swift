@@ -204,17 +204,19 @@ final class ChatMessageModel: ObservableObject, Identifiable {
 
     @MainActor
     var markdownBlocks: [ChatMarkdownBlock] {
-        markdownRenderer.render(content)
+        markdownRenderer.render(content, isStreaming: isStreaming)
     }
 
     @MainActor
     var thinkingMarkdownBlocks: [ChatMarkdownBlock] {
-        thinkingMarkdownRenderer.render(thinkingContent)
+        thinkingMarkdownRenderer.render(thinkingContent, isStreaming: isStreaming && isThinkingInProgress)
     }
 
     let id: UUID
     let isUser: Bool
+    let isGreeting: Bool
     var timestamp: Date
+    private(set) var sendAnimationPending: Bool
 
     @Published private var variants: [VariantStorage]
     @Published var currentIndex: Int = 0
@@ -275,6 +277,14 @@ final class ChatMessageModel: ObservableObject, Identifiable {
 
     var allVariants: [String] { variants.map(\.displayContent) }
     var hasMultipleVariants: Bool { variants.count > 1 }
+    var variantCount: Int { variants.count }
+    var scrollTarget: ChatMessageScrollTarget { ChatMessageScrollTarget(self) }
+
+    var showsAssistantControls: Bool {
+        guard !isUser, !isGreeting, !isStreaming else { return false }
+        if failure != nil { return hasMultipleVariants }
+        return !content.isEmpty || hasThinkingContent || hasMultipleVariants
+    }
 
     init(
         id: UUID = UUID(),
@@ -283,7 +293,9 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         timestamp: Date = Date(),
         variants: [String]? = nil,
         currentIndex: Int = 0,
-        restorePersistedFailures: Bool = false
+        restorePersistedFailures: Bool = false,
+        animatesSend: Bool = false,
+        isGreeting: Bool = false
     ) {
         let initialVariantTexts = (variants?.isEmpty == false ? variants : [content]) ?? [content]
         let clampedIndex = max(0, min(currentIndex, initialVariantTexts.count - 1))
@@ -311,9 +323,17 @@ final class ChatMessageModel: ObservableObject, Identifiable {
 
         self.id = id
         self.isUser = isUser
+        self.isGreeting = !isUser && isGreeting
         self.timestamp = timestamp
+        self.sendAnimationPending = isUser && animatesSend
         self.variants = restoredVariants
         self.currentIndex = restoredIndex
+    }
+
+    @MainActor
+    func consumeSendAnimation() -> Bool {
+        defer { sendAnimationPending = false }
+        return sendAnimationPending
     }
 
     @MainActor
@@ -322,7 +342,7 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         variants[variant].appendChunk(chunk)
         // Prepare already-visible content once per transport batch, before SwiftUI reads it.
         if variant == currentIndex, markdownRenderer.parseCount > 0 {
-            _ = markdownRenderer.render(content)
+            _ = markdownRenderer.render(content, isStreaming: isStreaming)
         }
     }
 
@@ -368,6 +388,15 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     func setStreaming(_ value: Bool) {
         guard isStreaming != value else { return }
         isStreaming = value
+    }
+
+    /// Only a successful terminal event earns completion feedback; stopping or failing does not.
+    @MainActor
+    @discardableResult
+    func finishStreaming() -> Bool {
+        guard isStreaming else { return false }
+        setStreaming(false)
+        return !isUser && !isGreeting && failure == nil && !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     @MainActor

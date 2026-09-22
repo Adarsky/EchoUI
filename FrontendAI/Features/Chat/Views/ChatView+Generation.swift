@@ -49,7 +49,7 @@ extension ChatView {
                 )
             )
 
-            let userMessage = ChatMessageModel(content: submittedText, isUser: true)
+            let userMessage = ChatMessageModel(content: submittedText, isUser: true, animatesSend: true)
             withTransaction(.init(animation: nil)) { messages.append(userMessage) }
             guard saveChatHistory() else {
                 messages.removeAll { $0.id == userMessage.id }
@@ -82,7 +82,7 @@ extension ChatView {
 
         @MainActor
         func regenerateMessage(for message: ChatMessageModel) {
-            guard generationTask == nil, !isGenerating else { return }
+            guard generationTask == nil, !isGenerating, !message.isGreeting else { return }
             guard let server = apiManager.selectedServer else {
                 showMissingAPIAlert = true; return
             }
@@ -251,7 +251,7 @@ extension ChatView {
                         )
                     )
                 } else {
-                    reply.setStreaming(false)
+                    if reply.finishStreaming() { completedResponseCount += 1 }
                 }
             }
 

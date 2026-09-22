@@ -15,11 +15,11 @@ struct ChatView: View {
     @State var showCharacterProfile = false
     @State var inputText: String = ""
     @State var currentHistory: ChatHistory?
-    @State var isViewingHistory = false
     @State var isManualHistoryLoad = false
     @State var streamingReply: ChatMessageModel?
     @State var isGenerating = false
     @State var isThinking = false
+    @State var completedResponseCount = 0
     @State var generationTask: Task<Void, Never>? = nil
     @State var activeGenerationID: UUID?
     @State var hasRestoredDraft = false
@@ -146,11 +146,6 @@ struct ChatView: View {
                 stopGeneration()
             }
         }
-        .onChange(of: isViewingHistory) { _, isViewingHistory in
-            if isViewingHistory && isGenerating {
-                stopGeneration()
-            }
-        }
         .sheet(isPresented: $openSettings) {
             APIManagerView(selectedServer: $apiManager.selectedServer)
                 .environmentObject(apiManager)
@@ -222,14 +217,18 @@ struct ChatView: View {
                 currentPersona: currentPersona,
                 globalPersona: globalPersona,
                 hasPersonaOverride: hasChatPersonaOverride,
-                onViewHistory: { isViewingHistory = true },
+                onViewHistory: {
+                    if isGenerating { stopGeneration() }
+                    saveChatHistory()
+                },
+                onSelectHistory: {
+                    loadSelectedHistory($0)
+                    showCharacterProfile = false
+                },
                 onSelectPersona: setActiveChatPersona,
                 onUseGlobalPersona: clearChatPersonaOverride
             )
             .environmentObject(apiManager)
-        }
-        .navigationDestination(isPresented: $isViewingHistory) {
-            ChatHistoryListView(botID: botID, botName: bot.name) { loadSelectedHistory($0) }
         }
     }
 }

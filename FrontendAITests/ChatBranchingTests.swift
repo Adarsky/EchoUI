@@ -9,7 +9,7 @@ struct ChatBranchingTests {
         let (container, bot) = try makeContainerAndBot()
         let context = container.mainContext
         let personaID = UUID()
-        let greeting = ChatMessageEntity(text: "Hello", isUser: false, index: 0)
+        let greeting = ChatMessageEntity(text: "Hello", isUser: false, index: 0, isGreeting: true)
         let prompt = ChatMessageEntity(text: "First question", isUser: true, index: 1)
         let selectedReply = ChatMessageEntity(
             text: "Second version",
@@ -39,6 +39,7 @@ struct ChatBranchingTests {
 
         let copiedMessages = branch.messages.sorted { $0.index < $1.index }
         #expect(copiedMessages.map(\.text) == ["Hello", "First question", "Second version"])
+        #expect(copiedMessages.first?.isGreeting == true)
         #expect(copiedMessages.last?.variants == ["First version", "Second version"])
         #expect(copiedMessages.last?.currentVariantIndex == 1)
         #expect(branch.parentHistoryID == parent.historyID)

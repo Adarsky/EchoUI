@@ -26,7 +26,7 @@ extension ChatView {
                     } else {
                         chatPersonaID = nil
                         hasChatPersonaOverride = false
-                        messages.append(ChatMessageModel(content: currentGreeting, isUser: false))
+                        messages.append(ChatMessageModel(content: currentGreeting, isUser: false, isGreeting: true))
                         refreshActiveAppearance()
                     }
                 } catch {
@@ -133,7 +133,8 @@ extension ChatView {
                         timestamp: entity.timestamp ?? history.date,
                         variants: entity.variants,
                         currentIndex: entity.currentVariantIndex ?? 0,
-                        restorePersistedFailures: true
+                        restorePersistedFailures: true,
+                        isGreeting: entity.isGreetingMessage(matching: currentGreeting)
                     )
 
                     return message.isDiscardableEmptyAssistantPlaceholder ? nil : message

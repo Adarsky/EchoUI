@@ -59,8 +59,11 @@ struct ChatHistoryListView: View {
                                         directBranchCount: entry.directBranchCount,
                                         isExpanded: isExpanded(entry.history),
                                         onSelect: {
-                                            onSelectHistory?(entry.history)
-                                            dismiss()
+                                            if let onSelectHistory {
+                                                onSelectHistory(entry.history)
+                                            } else {
+                                                dismiss()
+                                            }
                                         },
                                         onToggleExpansion: {
                                             toggleExpansion(for: entry.history)

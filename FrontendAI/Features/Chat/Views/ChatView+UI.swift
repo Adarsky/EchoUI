@@ -20,7 +20,8 @@ extension ChatView {
                 isThinking: isThinking,
                 sendButtonStyle: currentInputBarSendButtonStyle,
                 placeholder: "Message \(bot.name)"
-            )
+            ),
+            completedResponseCount: completedResponseCount
         )
     }
 
@@ -177,7 +178,7 @@ extension ChatView {
         currentHistory = nil
         chatPersonaID = persona?.id
         self.hasChatPersonaOverride = hasPersonaOverride
-        messages.append(ChatMessageModel(content: currentGreeting, isUser: false))
+        messages.append(ChatMessageModel(content: currentGreeting, isUser: false, isGreeting: true))
         refreshActiveAppearance()
     }
 

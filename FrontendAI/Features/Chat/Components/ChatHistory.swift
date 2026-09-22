@@ -75,6 +75,8 @@ class ChatMessageEntity: Identifiable {
     var timestamp: Date?
     var variants: [String]?
     var currentVariantIndex: Int?
+    // Nil identifies older histories that predate explicit greeting metadata.
+    var isGreeting: Bool?
 
     init(
         id: UUID = UUID(),
@@ -83,7 +85,8 @@ class ChatMessageEntity: Identifiable {
         index: Int,
         timestamp: Date? = nil,
         variants: [String]? = nil,
-        currentVariantIndex: Int? = nil
+        currentVariantIndex: Int? = nil,
+        isGreeting: Bool? = nil
     ) {
         self.id = id
         self.text = text
@@ -92,6 +95,16 @@ class ChatMessageEntity: Identifiable {
         self.timestamp = timestamp
         self.variants = variants
         self.currentVariantIndex = currentVariantIndex
+        self.isGreeting = isGreeting
+    }
+
+    func isGreetingMessage(matching greeting: String) -> Bool {
+        guard !isUser else { return false }
+        if let isGreeting { return isGreeting }
+        guard index == 0 else { return false }
+        let original = ChatStoredVariant.restored(from: variants?.first ?? text, migrateLegacyError: true)
+        return original.failure == nil &&
+            CharacterTextFormatting.normalized(original.content) == CharacterTextFormatting.normalized(greeting)
     }
 
     var displayText: String {
@@ -125,7 +138,8 @@ enum ChatHistoryPersistence {
                 index: index,
                 timestamp: message.timestamp,
                 variants: message.variants,
-                currentVariantIndex: message.currentVariantIndex
+                currentVariantIndex: message.currentVariantIndex,
+                isGreeting: message.isGreeting
             )
         }
 

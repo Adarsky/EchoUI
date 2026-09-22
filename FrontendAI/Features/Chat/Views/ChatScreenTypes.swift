@@ -5,6 +5,7 @@ struct ChatScreenModel {
     let botName: String
     let appearance: ChatAppearanceSnapshot
     let composer: Composer
+    var completedResponseCount = 0
 
     struct Composer {
         let isGenerating: Bool

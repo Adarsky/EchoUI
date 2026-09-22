@@ -4,6 +4,7 @@ import UIKit
 struct ThinkingField: View {
     @ObservedObject var msg: ChatMessageModel
     @State private var isSheetPresented = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
@@ -12,6 +13,7 @@ struct ThinkingField: View {
             HStack(spacing: 6) {
                 Text(msg.thinkingStatusText)
                     .font(.footnote.weight(.semibold))
+                    .contentTransition(.opacity)
 
                 Image(systemName: "chevron.down")
                     .font(.footnote.weight(.semibold))
@@ -19,6 +21,8 @@ struct ThinkingField: View {
             .foregroundStyle(.secondary)
         }
         .buttonStyle(.glass)
+        .accessibilityIdentifier("chat.thinking")
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.28), value: msg.isThinkingInProgress)
         .onChange(of: msg.currentIndex) { _, _ in
             isSheetPresented = false
         }
@@ -34,6 +38,7 @@ struct ThinkingField: View {
 
 private struct ThinkingReasoningSheet: View {
     @ObservedObject var msg: ChatMessageModel
+    @Environment(\.chatAppearance) private var chatAppearance
 
     private var titleText: String {
         guard let thinkingDurationText = msg.thinkingDurationText else { return "Thinking complete" }
@@ -55,7 +60,11 @@ private struct ThinkingReasoningSheet: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    ChatMarkdownView(blocks: msg.thinkingMarkdownBlocks, textColor: .secondary)
+                    ChatMarkdownView(
+                        blocks: msg.thinkingMarkdownBlocks,
+                        fadesStreamingText: msg.isStreaming && chatAppearance.messageTextFadeInEnabled,
+                        textColor: .secondary
+                    )
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
@@ -70,6 +79,7 @@ private struct ThinkingReasoningSheet: View {
 
 private struct ThinkingShimmerTitle: View {
     let text: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var opacity: CGFloat = 0.58
 
     var body: some View {
@@ -77,6 +87,7 @@ private struct ThinkingShimmerTitle: View {
             .foregroundStyle(.secondary)
             .opacity(opacity)
             .onAppear {
+                guard !reduceMotion else { opacity = 1; return }
                 opacity = 0.58
                 withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
                     opacity = 1

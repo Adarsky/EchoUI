@@ -7,77 +7,164 @@ struct ChatScreenView: View {
 
     @State private var autoScrollState = ChatAutoScrollState()
     @State private var scrollPhase: ScrollPhase = .idle
-    @State private var pendingBottomScroll = false
-
-    private static let bottomAnchorID = "chat-screen-bottom-anchor"
+    @State private var scrollPosition = ScrollPosition(idType: ChatMessageScrollTarget.self, edge: .bottom)
+    @State private var responseScrollTarget: ChatMessageScrollTarget?
+    @State private var hasMeasuredResponse = false
+    @State private var composerFrame: CGRect?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    ChatMessageStack(
-                        messages: model.messages,
-                        botName: model.botName,
-                        availableWidth: messageWidth(in: geometry),
-                        actions: actions.messages,
-                        onMessageChange: { message in
-                            guard shouldFollowMessageChange(message) else { return }
-                            scheduleScrollToBottom(proxy, animated: false)
-                        }
-                    )
-                    .environment(\.chatAppearance, model.appearance)
-                    .padding(.horizontal, ChatScreenLayout.horizontalInset)
-                    .padding(.top, topContentPadding(in: geometry))
-                    .padding(.bottom, ChatScreenLayout.bottomContentPadding)
-
-                    bottomAnchor
-                }
-                .defaultScrollAnchor(.bottom, for: .alignment)
-                .scrollDismissesKeyboard(.interactively)
-                .safeAreaBar(edge: .bottom, spacing: 0) {
-                    ChatComposerDock(
-                        composer: model.composer,
-                        bindings: bindings,
-                        actions: actions.composer
-                    )
-                }
-                .scrollEdgeEffectStyle(composerEdgeEffectStyle, for: .bottom)
-                .onScrollGeometryChange(for: ChatScrollMetrics.self) { geometry in
-                    ChatScrollMetrics(geometry: geometry)
-                } action: { previous, current in
-                    updateAutoScrollState(from: previous, to: current)
-                }
-                .onScrollPhaseChange { _, newPhase in
-                    scrollPhase = newPhase
-                }
-                .onAppear {
-                    scheduleScrollToBottom(proxy, animated: false, force: true)
-                }
-                .onChange(of: messageIDs) { _, _ in
-                    scheduleScrollToBottom(proxy, animated: true)
+            ScrollView {
+                ChatMessageStack(
+                    rows: model.messages.map(ChatMessageRowSnapshot.init),
+                    botName: model.botName,
+                    availableWidth: messageWidth(in: geometry),
+                    actions: anchoredMessageActions,
+                    measuringTarget: responseScrollTarget,
+                    onMeasuredTarget: { target, top in
+                        scheduleResponseScroll(target, measuredTop: top)
+                    }
+                )
+                .environment(\.chatAppearance, model.appearance)
+                .environment(\.isGenerating, model.composer.isGenerating)
+                .padding(.horizontal, ChatScreenLayout.horizontalInset)
+                .padding(.top, topContentPadding(in: geometry))
+                .padding(.bottom, ChatScreenLayout.bottomContentPadding)
+                .coordinateSpace(name: "chat.message-content")
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                    refreshScrollAfterLayout()
                 }
             }
+            .scrollPosition($scrollPosition)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .alignment)
+            .defaultScrollAnchor(autoScrollState.isFollowing ? .bottom : .top, for: .sizeChanges)
+            .scrollDismissesKeyboard(.interactively)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                ChatComposerDock(
+                    composer: model.composer,
+                    bindings: bindings,
+                    actions: actions.composer
+                )
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { composerFrame = $0 }
+            }
+            .onScrollGeometryChange(for: ChatScrollMetrics.self) { geometry in
+                ChatScrollMetrics(geometry: geometry)
+            } action: { previous, current in
+                updateAutoScrollState(from: previous, to: current)
+            }
+            .onScrollGeometryChange(for: CGSize.self) { geometry in
+                CGSize(width: geometry.containerSize.width,
+                       height: geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
+            } action: { _, _ in
+                // Keyboard/composer insets can change without a content-size change.
+                guard autoScrollState.isFollowing, !isUserScrolling, responseScrollTarget == nil else { return }
+                scrollPosition.scrollTo(edge: .bottom)
+            }
+            .onScrollPhaseChange { _, newPhase in
+                scrollPhase = newPhase
+                if newPhase == .tracking || newPhase == .interacting { responseScrollTarget = nil }
+            }
+            .onChange(of: responseScrollTarget) { _, target in
+                guard let target else { return }
+                // Bring a lazy replacement into view, then finish using its measured layout.
+                scheduleResponseScroll(target)
+            }
+            .overlay(alignment: .bottom) {
+                if autoScrollState.showsScrollToBottom {
+                    ChatScrollToBottomButton(action: scrollToLatest)
+                        .padding(.bottom, scrollButtonBottomPadding(in: geometry))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9)))
+                }
+            }
+            .animation(.easeOut(duration: 0.18), value: autoScrollState.showsScrollToBottom)
+        }
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.45), trigger: model.completedResponseCount)
+    }
+
+    private var anchoredMessageActions: ChatScreenActions.Messages {
+        .init(regenerate: regenerate, switchVariant: switchVariant,
+              edit: actions.messages.edit, delete: actions.messages.delete, branch: actions.messages.branch)
+    }
+
+    private func regenerate(_ message: ChatMessageModel) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            let previousIndex = message.currentIndex
+            actions.messages.regenerate(message)
+            guard message.currentIndex != previousIndex else { return }
+            hasMeasuredResponse = false
+            scrollPosition = ScrollPosition(idType: ChatMessageScrollTarget.self)
+            // Replace the old scroll target in the same layout transaction as the shorter row.
+            if message.id == model.messages.last?.id {
+                autoScrollState.resumeFollowing()
+            } else {
+                autoScrollState.pauseFollowing()
+            }
+            // The top is known even when a lazy row's old estimated bottom is stale.
+            responseScrollTarget = message.scrollTarget
         }
     }
 
-    private var messageIDs: [UUID] {
-        model.messages.map(\.id)
-    }
-
-    private var composerEdgeEffectStyle: ScrollEdgeEffectStyle {
-        // iOS 27 can render .soft as transparent above a custom safeAreaBar
-        // (FB23086400). Keep the native edge treatment visible on that OS.
-        if #available(iOS 27.0, *) {
-            .hard
-        } else {
-            .soft
+    private func switchVariant(_ id: UUID, _ offset: Int) {
+        guard let message = model.messages.first(where: { $0.id == id }) else { return }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            let previousIndex = message.currentIndex
+            actions.messages.switchVariant(id, offset)
+            guard message.currentIndex != previousIndex else { return }
+            hasMeasuredResponse = false
+            scrollPosition = ScrollPosition(idType: ChatMessageScrollTarget.self)
+            autoScrollState.pauseFollowing()
+            responseScrollTarget = message.scrollTarget
         }
     }
 
-    private var bottomAnchor: some View {
-        Color.clear
-            .frame(height: 1)
-            .id(Self.bottomAnchorID)
+    private func scrollToLatest() {
+        responseScrollTarget = nil
+        autoScrollState.resumeFollowing()
+        withAnimation(reduceMotion ? nil : .smooth(duration: ChatScreenLayout.scrollAnimationDuration)) {
+            scrollPosition.scrollTo(edge: .bottom)
+        }
+    }
+
+    private func scheduleResponseScroll(
+        _ target: ChatMessageScrollTarget,
+        measuredTop: CGFloat? = nil
+    ) {
+        DispatchQueue.main.async {
+            guard responseScrollTarget == target else { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if let measuredTop {
+                    // An ID can still resolve against a lazy row's previous height.
+                    // Use its measured content position once the replacement exists.
+                    hasMeasuredResponse = true
+                    scrollPosition.scrollTo(y: measuredTop)
+                } else {
+                    scrollPosition.scrollTo(id: target, anchor: .top)
+                }
+            }
+            // Keep a selected variant anchored through subsequent lazy-layout corrections.
+            // Regeneration returns to following once the new row has been measured.
+            if measuredTop != nil, autoScrollState.isFollowing { responseScrollTarget = nil }
+        }
+    }
+
+    private func refreshScrollAfterLayout() {
+        guard !isUserScrolling else { return }
+        if let responseScrollTarget {
+            if !hasMeasuredResponse {
+                scrollPosition.scrollTo(id: responseScrollTarget, anchor: .top)
+            }
+        } else if autoScrollState.isFollowing {
+            scrollPosition.scrollTo(edge: .bottom)
+        }
     }
 
     private func messageWidth(in geometry: GeometryProxy) -> CGFloat {
@@ -88,12 +175,9 @@ struct ChatScreenView: View {
         geometry.safeAreaInsets.top + ChatScreenLayout.topContentSpacing
     }
 
-    private func shouldFollowMessageChange(_ message: ChatMessageModel) -> Bool {
-        shouldAutoScroll && message.id == model.messages.last?.id
-    }
-
-    private var shouldAutoScroll: Bool {
-        autoScrollState.isFollowing && !isUserScrolling
+    private func scrollButtonBottomPadding(in geometry: GeometryProxy) -> CGFloat {
+        let frame = geometry.frame(in: .global)
+        return max(8, frame.maxY - (composerFrame?.minY ?? frame.maxY) + 8)
     }
 
     private var isUserScrolling: Bool {
@@ -113,39 +197,21 @@ struct ChatScreenView: View {
             bottomThreshold: ChatScreenLayout.bottomStickinessThreshold
         )
     }
-
-    private func scheduleScrollToBottom(_ proxy: ScrollViewProxy, animated: Bool, force: Bool = false) {
-        guard force || shouldAutoScroll else { return }
-        guard !pendingBottomScroll else { return }
-        pendingBottomScroll = true
-
-        DispatchQueue.main.async {
-            pendingBottomScroll = false
-            guard force || shouldAutoScroll else { return }
-
-            if animated {
-                withAnimation(.easeOut(duration: ChatScreenLayout.scrollAnimationDuration)) {
-                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                }
-            } else {
-                proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-            }
-        }
-    }
 }
 
 private struct ChatMessageStack: View {
-    let messages: [ChatMessageModel]
+    let rows: [ChatMessageRowSnapshot]
     let botName: String
     let availableWidth: CGFloat
     let actions: ChatScreenActions.Messages
-    let onMessageChange: (ChatMessageModel) -> Void
+    let measuringTarget: ChatMessageScrollTarget?
+    let onMeasuredTarget: (ChatMessageScrollTarget, CGFloat) -> Void
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: ChatScreenLayout.messageSpacing) {
-            ForEach(messages) { message in
+            ForEach(rows) { row in
                 MessageRow(
-                    msg: message,
+                    msg: row.message,
                     availableWidth: availableWidth,
                     botName: botName,
                     regenerate: actions.regenerate,
@@ -154,12 +220,17 @@ private struct ChatMessageStack: View {
                     onDelete: actions.delete,
                     onBranch: actions.branch
                 )
-                .id(message.id)
-                .onReceive(message.objectWillChange) { _ in
-                    onMessageChange(message)
+                .id(row.id)
+                .onGeometryChange(for: CGFloat?.self) { geometry in
+                    // Measure only the replacement; ignore subpixel layout noise.
+                    guard measuringTarget == row.id, geometry.size.height > 0 else { return nil }
+                    return geometry.frame(in: .named("chat.message-content")).minY.rounded()
+                } action: { top in
+                    if let top { onMeasuredTarget(row.id, top) }
                 }
             }
         }
+        .scrollTargetLayout()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -168,6 +239,7 @@ private struct ChatComposerDock: View {
     let composer: ChatScreenModel.Composer
     let bindings: ChatScreenBindings
     let actions: ChatScreenActions.Composer
+    @State private var measuredHeight: CGFloat = 44
 
     var body: some View {
         ChatInputBarHost(
@@ -178,10 +250,13 @@ private struct ChatComposerDock: View {
                 sendButtonStyle: composer.sendButtonStyle,
                 placeholder: composer.placeholder,
                 onSend: actions.send,
-                onStop: actions.stop
+                onStop: actions.stop,
+                onMeasuredHeightChange: { height in
+                    if abs(measuredHeight - height) > 0.5 { measuredHeight = height }
+                }
             )
         )
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(height: measuredHeight)
         .padding(.vertical, ChatScreenLayout.composerVerticalPadding)
     }
 }
@@ -193,5 +268,5 @@ private enum ChatScreenLayout {
     static let bottomContentPadding: CGFloat = 8
     static let composerVerticalPadding: CGFloat = 8
     static let bottomStickinessThreshold: CGFloat = 24
-    static let scrollAnimationDuration: TimeInterval = 0.22
+    static let scrollAnimationDuration: TimeInterval = 0.32
 }

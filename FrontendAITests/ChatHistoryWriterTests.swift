@@ -6,6 +6,28 @@ import Testing
 @MainActor
 struct ChatHistoryWriterTests {
     @Test
+    func greetingIdentitySurvivesSavingAndReopeningAfterTextChanges() throws {
+        let (container, bot) = try makeContainer()
+        let greeting = ChatMessageModel(content: "Hello", isUser: false, isGreeting: true)
+        greeting.replaceCurrentVariant(with: "Edited welcome")
+        _ = try ChatHistoryWriter.save(
+            messages: [greeting, ChatMessageModel(content: "Hello", isUser: false)],
+            history: nil, bot: bot, personaID: nil,
+            hasPersonaOverride: false, context: container.mainContext
+        )
+        let reloaded = try ModelContext(container).fetch(FetchDescriptor<ChatMessageEntity>())
+            .sorted { $0.index < $1.index }
+        #expect(reloaded.count == 2)
+        let savedGreeting = try #require(reloaded.first)
+        #expect(savedGreeting.isGreeting == true)
+        #expect(savedGreeting.isGreetingMessage(matching: "A new character greeting"))
+        let restored = ChatMessageModel(content: savedGreeting.text, isUser: false,
+                                        isGreeting: savedGreeting.isGreetingMessage(matching: bot.greeting))
+        #expect(!restored.showsAssistantControls)
+        #expect(reloaded.last?.isGreeting == false)
+    }
+
+    @Test
     func submittedMessageIsDurableBeforeThereIsAnAssistantReply() throws {
         let (container, bot) = try makeContainer()
         let message = ChatMessageModel(content: "Keep this submitted prompt", isUser: true)

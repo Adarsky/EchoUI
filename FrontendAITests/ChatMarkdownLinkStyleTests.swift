@@ -4,6 +4,21 @@ import Testing
 
 @MainActor
 struct ChatMarkdownLinkStyleTests {
+    @Test(arguments: [ColorScheme.light, .dark])
+    func nativeStreamingTextKeepsItalicAndBoldItalicDimmer(_ scheme: ColorScheme) throws {
+        let source = "plain **bold** *italic* ***both***"
+        let text = ChatMarkdownParser.parse(source)[0].parts[0].text
+        var environment = EnvironmentValues()
+        environment.colorScheme = scheme
+        let result = ChatMarkdownLinkTextStyle.attributedText(text, environment: environment, textColor: .primary)
+        let string = result.string as NSString
+        let normal = try #require(result.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+        for (word, opacity) in [("bold", 1.0), ("italic", 0.72), ("both", 0.72)] {
+            let color = try #require(result.attribute(.foregroundColor, at: string.range(of: word).location, effectiveRange: nil) as? UIColor)
+            #expect(abs(color.cgColor.alpha - normal.cgColor.alpha * opacity) < 0.01)
+        }
+    }
+
     @Test
     func nativeLinkTextPreservesMarkdownAndExactDestination() {
         let source = "**bold** *italic* ~~deleted~~ `code` [site](https://example.com/path?one=1&two=2)"

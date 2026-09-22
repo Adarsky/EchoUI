@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 enum ChatMarkdownLinkTextStyle {
     static func attributedText(_ text: AttributedString, environment: EnvironmentValues, textColor: Color) -> NSAttributedString {
+        let text = ChatMarkdownInlineStyle.applyingEmphasisColor(to: text, textColor: textColor)
         let result = NSMutableAttributedString(string: "")
         let context = environment.fontResolutionContext
         for run in text.runs {

@@ -13,6 +13,7 @@ struct ChatInputBar: View {
     let onMeasuredHeightChange: (CGFloat) -> Void
 
     @FocusState private var isInputFocused: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var inputFieldWidth: CGFloat = 0
     @State private var isExpandedEditorPresented = false
     @State private var showsExpandButton = false
@@ -96,6 +97,8 @@ struct ChatInputBar: View {
             .padding(.horizontal, inputBarHorizontalPadding)
             .animation(focusAnimation, value: isInputFocused)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.composer")
         .fullScreenCover(
             isPresented: $isExpandedEditorPresented,
             onDismiss: restoreInputFocus
@@ -125,6 +128,8 @@ struct ChatInputBar: View {
     }
 
     private var inputField: some View {
+        // Only current draft text determines the height. A multiline TextField can
+        // keep its previous intrinsic height briefly after clearing or dismissing the keyboard.
         ZStack(alignment: .topLeading) {
             Text(verbatim: inputSizingText)
                 .font(inputFont)
@@ -135,19 +140,20 @@ struct ChatInputBar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .hidden()
                 .accessibilityHidden(true)
-
+        }
+        .frame(maxWidth: .infinity, minHeight: minimumInputHeight, alignment: .topLeading)
+        .overlay(alignment: .topLeading) {
             TextField(placeholder, text: $inputText, axis: .vertical)
+                .accessibilityIdentifier("chat.input")
                 .font(inputFont)
                 .textFieldStyle(.plain)
                 .lineLimit(1...inputLineLimit)
-                .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, inputVerticalPadding)
                 .padding(.leading, inputLeadingPadding)
                 .padding(.trailing, inputTrailingPadding)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .focused($isInputFocused)
         }
-        .frame(maxWidth: .infinity, minHeight: minimumInputHeight, alignment: .topLeading)
         .glassEffect(.regular.interactive(), in: inputFieldShape)
         .overlay(alignment: .bottomTrailing) {
             sendButton
@@ -178,6 +184,9 @@ struct ChatInputBar: View {
         .onChange(of: inputText) { _, _ in
             publishMeasuredHeight()
         }
+        .onChange(of: dynamicTypeSize) { _, _ in
+            publishMeasuredHeight()
+        }
         .onPreferenceChange(ChatInputBarWidthPreferenceKey.self) { width in
             guard width > 0 else { return }
             inputFieldWidth = width
@@ -204,6 +213,7 @@ struct ChatInputBar: View {
         .buttonBorderShape(.capsule)
         .glassEffect(.regular.tint(.white.opacity(1.0)).interactive())
         .frame(width: sendButtonStyle.buttonWidth, height: sendButtonHeight)
+        .accessibilityLabel(visualState.isStopAction ? "Stop generating" : "Send message")
         .animation(.easeInOut(duration: 0.28), value: visualState)
     }
 
@@ -237,6 +247,7 @@ struct ChatInputBar: View {
 
         guard !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         onSend()
+        if inputText.isEmpty { isInputFocused = false }
     }
 
     private func presentExpandedEditor() {

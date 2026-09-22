@@ -32,6 +32,13 @@ struct MarkdownUITestHost: View {
             .toolbar {
                 Button("Append", action: appendSample)
                     .accessibilityIdentifier("markdown.append")
+                if !testsLinks {
+                    Button("Open italic") {
+                        message.replaceCurrentVariant(with: "*Italic before closing")
+                        message.setStreaming(true)
+                    }
+                    .accessibilityIdentifier("markdown.open-italic")
+                }
                 if testsLinks {
                     Button("Read Clipboard") { copiedURL = UIPasteboard.general.string ?? "Empty" }
                 }

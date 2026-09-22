@@ -24,8 +24,6 @@ struct MessageRow: View {
     @State private var editSession: EditSession?
     @State private var showDeleteConfirm = false
     @State private var regenerateRotationTurns = 0
-    
-    @Namespace var MessageRowGlassContainer
 
     init(
         msg: ChatMessageModel,
@@ -54,10 +52,13 @@ struct MessageRow: View {
             VStack(alignment: msg.isUser ? .trailing : .leading, spacing: 6) {
                 if !msg.isUser, msg.hasThinkingContent {
                     ThinkingField(msg: msg)
+                        .transition(panelTransition)
                 }
 
                 if shouldShowTypingIndicator {
                     TypingIndicator()
+                        .accessibilityLabel("Generating response")
+                        .accessibilityIdentifier("chat.typing")
                         .padding(12)
                         .background(bubbleFillColor(for: false))
                         .overlay(
@@ -78,6 +79,7 @@ struct MessageRow: View {
                                 .stroke(bubbleStrokeColor(for: msg.isUser), lineWidth: 1)
                         )
                         .foregroundStyle(bubbleTextColor(for: msg.isUser))
+                        .modifier(ChatMessageSendEffect(message: msg))
                         .frame(maxWidth: maxBubbleWidth(for: msg.isUser), alignment: msg.isUser ? .trailing : .leading)
                         .contextMenu {
                             Button {
@@ -132,51 +134,19 @@ struct MessageRow: View {
                     }
                 }
 
-                if shouldShowAssistantControls {
-                    GlassEffectContainer {
-                        HStack() {
-                            Button(
-                                "Previous response",
-                                systemImage: "chevron.left",
-                                action: showPreviousVariant
-                            )
-                            .imageScale(.small)
-                            .disabled(!msg.hasMultipleVariants)
-                            .buttonStyle(.glass)
-                            .buttonBorderShape(.circle)
-
-                            Button(
-                                "Next response",
-                                systemImage: "chevron.right",
-                                action: showNextVariant
-                            )
-                            .imageScale(.medium)
-                            .disabled(!msg.hasMultipleVariants)
-                            .buttonStyle(.glass)
-                            .buttonBorderShape(.circle)
-
-                            if msg.failure == nil {
-                                Button(action: regenerateResponse) {
-                                    Label("Regenerate response", systemImage: "arrow.clockwise")
-                                        .labelStyle(.iconOnly)
-                                        .imageScale(.medium)
-                                        .rotationEffect(.degrees(Double(regenerateRotationTurns) * 360))
-                                }
-                                .buttonStyle(.glass)
-                                .buttonBorderShape(.circle)
-                                .disabled(isGenerating || msg.isStreaming)
-                            }
-
-                            Text("\(msg.currentIndex + 1)/\(max(msg.allVariants.count, 1))")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .frame(minWidth: 44, alignment: .center)
-                        }
-                        .buttonStyle(.borderless)
-                        .labelStyle(.iconOnly)
-                        .padding(.top, 2)
-                        .disabled(isGenerating || msg.isStreaming)
-                    }
+                if msg.showsAssistantControls {
+                    ChatResponseControls(
+                        currentIndex: msg.currentIndex,
+                        variantCount: msg.variantCount,
+                        showsRegenerate: msg.failure == nil,
+                        isDisabled: isGenerating,
+                        regenerateRotation: Double(regenerateRotationTurns) * 360,
+                        previous: showPreviousVariant,
+                        next: showNextVariant,
+                        regenerate: regenerateResponse
+                    )
+                    .padding(.top, 2)
+                    .transition(panelTransition)
                 }
             }
             .frame(maxWidth: .infinity,
@@ -185,6 +155,8 @@ struct MessageRow: View {
             if !msg.isUser { Spacer(minLength: sideSpacerMinLength(for: false)) }
         }
         .animation(.easeOut(duration: 0.15), value: msg.currentIndex)
+        .animation(panelAnimation, value: msg.hasThinkingContent)
+        .animation(panelAnimation, value: msg.showsAssistantControls)
         .animation(
             ErrorMessage.appearanceAnimation(reduceMotion: reduceMotion),
             value: msg.failure
@@ -216,14 +188,17 @@ struct MessageRow: View {
     private var shouldShowTypingIndicator: Bool {
         !msg.isUser
             && msg.isStreaming
+            && !msg.isThinkingInProgress
             && msg.content.isEmpty
             && msg.failure == nil
     }
 
-    private var shouldShowAssistantControls: Bool {
-        guard !msg.isUser else { return false }
-        if msg.failure != nil { return msg.hasMultipleVariants }
-        return !msg.content.isEmpty || msg.hasThinkingContent || msg.hasMultipleVariants
+    private var panelTransition: AnyTransition {
+        reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6))
+    }
+
+    private var panelAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.28)
     }
 
     private func showPreviousVariant() {
@@ -255,7 +230,7 @@ struct MessageRow: View {
     private var messageText: some View {
         ChatMarkdownView(
             blocks: msg.markdownBlocks,
-            fadeNewBlocks: msg.isStreaming && chatAppearance.messageTextFadeInEnabled,
+            fadesStreamingText: msg.isStreaming && chatAppearance.messageTextFadeInEnabled,
             textColor: bubbleTextColor(for: msg.isUser)
         )
     }

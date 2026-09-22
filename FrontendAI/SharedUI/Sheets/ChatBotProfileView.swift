@@ -13,12 +13,17 @@ struct ChatBotProfileView: View {
     var globalPersona: PersonaModel?
     var hasPersonaOverride = false
     var onViewHistory: () -> Void = { }
+    var onSelectHistory: ((ChatHistory) -> Void)? = nil
     var onSelectPersona: (PersonaModel?) -> Void = { _ in }
     var onUseGlobalPersona: () -> Void = { }
 
     @EnvironmentObject private var apiManager: APIManager
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPromptExpanded = false
+    @State private var showThinkingEffort = false
+    @State private var draftThinkingEffort = APIThinkingEffort.defaultValue
+    @State private var showHistory = false
     @State private var showSettingsSaveError = false
     @State private var settingsSaveErrorMessage = ""
 
@@ -82,16 +87,43 @@ struct ChatBotProfileView: View {
                 //                characterPromptSection
                 //                characterDetailsSection
             }
-        .scrollIndicators(.visible)
+        .scrollIndicators(showThinkingEffort ? .hidden : .visible)
         .background(Color(.systemGroupedBackground))
+        .allowsHitTesting(!showThinkingEffort)
+        .accessibilityHidden(showThinkingEffort)
+        .overlayPreferenceValue(ThinkingEffortAnchorKey.self) { anchor in
+            GeometryReader { geometry in
+                if showThinkingEffort {
+                    ThinkingEffortOverlay(
+                        selection: $draftThinkingEffort,
+                        sourceY: anchor.map { geometry[$0].midY } ?? geometry.size.height / 2
+                    ) {
+                        setThinkingEffortPresented(false)
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("History", systemImage: "clock.arrow.circlepath", action: onViewHistory)
+                Button("History", systemImage: "clock.arrow.circlepath") {
+                    onViewHistory()
+                    showHistory = true
+                }
+                .disabled(showThinkingEffort)
             }
+        }
+        .navigationDestination(isPresented: $showHistory) {
+            ChatHistoryListView(botID: botID, botName: bot.name, onSelectHistory: onSelectHistory)
         }
         .onChange(of: bot.id) { _, _ in
             isPromptExpanded = false
+        }
+        .onDisappear {
+            if showThinkingEffort {
+                commitThinkingEffortIfNeeded()
+            }
         }
         .alert("Could Not Save Character Settings", isPresented: $showSettingsSaveError) {
             Button("OK", role: .cancel) { }
@@ -207,27 +239,35 @@ struct ChatBotProfileView: View {
     }
 
     private var currentAPIThinkingEffortRow: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "brain.head.profile")
-                .foregroundStyle(.secondary)
-                .frame(width: 22)
-
-            Text("Thinking Effort")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            Spacer(minLength: 10)
-
-            Picker("Thinking effort", selection: thinkingEffortBinding) {
-                ForEach(APIThinkingEffort.allCases) { effort in
-                    Text(effort.pickerDisplayName)
-                        .tag(effort)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .disabled(botModel == nil)
+        ThinkingEffortPicker(selection: selectedThinkingEffort) {
+            setThinkingEffortPresented(true)
         }
+        .disabled(botModel == nil)
+        .anchorPreference(key: ThinkingEffortAnchorKey.self, value: .bounds) { $0 }
+    }
+
+    private func setThinkingEffortPresented(_ isPresented: Bool) {
+        guard isPresented != showThinkingEffort else { return }
+        if isPresented {
+            draftThinkingEffort = selectedThinkingEffort
+        }
+        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.25)) {
+            showThinkingEffort = isPresented
+        }
+        if !isPresented {
+            commitThinkingEffortIfNeeded()
+        }
+    }
+
+    private func commitThinkingEffortIfNeeded() {
+        guard let botModel, let selectedServer,
+              draftThinkingEffort != selectedThinkingEffort else { return }
+        CharacterGenerationSettings.setThinkingEffortOverride(
+            draftThinkingEffort,
+            for: botModel,
+            server: selectedServer
+        )
+        saveCharacterSettings()
     }
 
     @ViewBuilder
@@ -247,67 +287,14 @@ struct ChatBotProfileView: View {
         }
     }
     private var personaPickerSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Menu {
-                Button(action: onUseGlobalPersona) {
-                    Label(
-                        globalPersona.map { "Use Global: \($0.name)" } ?? "Use Global: None",
-                        systemImage: !hasPersonaOverride ? "checkmark.circle.fill" : "person.crop.circle"
-                    )
-                }
-
-                Button {
-                    onSelectPersona(nil)
-                } label: {
-                    Label(
-                        "No Persona",
-                        systemImage: hasPersonaOverride && currentPersona == nil
-                            ? "checkmark.circle.fill"
-                            : "person.crop.circle.badge.xmark"
-                    )
-                }
-
-                if !personas.isEmpty {
-                    Divider()
-
-                    ForEach(personas) { persona in
-                        Button {
-                            onSelectPersona(persona)
-                        } label: {
-                            Label(
-                                persona.name,
-                                systemImage: hasPersonaOverride && currentPersona?.id == persona.id
-                                    ? "checkmark.circle.fill"
-                                    : "person.crop.circle"
-                            )
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    PersonaAvatarBadge(persona: currentPersona, size: 42)
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(currentPersona?.name ?? "No Persona")
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-
-                        Text(personaSubtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                }
-
-            }
-            .buttonStyle(.plain)
-        }
+        CharacterPersonaPicker(
+            personas: personas,
+            currentPersona: currentPersona,
+            globalPersona: globalPersona,
+            hasPersonaOverride: hasPersonaOverride,
+            onSelectPersona: onSelectPersona,
+            onUseGlobalPersona: onUseGlobalPersona
+        )
     }
 
     private var greetingSection: some View {
@@ -424,28 +411,6 @@ struct ChatBotProfileView: View {
             set: { newValue in
                 guard let botModel, let selectedServer else { return }
                 CharacterGenerationSettings.setModelOverride(
-                    newValue,
-                    for: botModel,
-                    server: selectedServer
-                )
-                saveCharacterSettings()
-            }
-        )
-    }
-
-    private var thinkingEffortBinding: Binding<APIThinkingEffort> {
-        Binding(
-            get: {
-                guard let selectedServer else { return .defaultValue }
-                return CharacterGenerationSettings.resolvedThinkingEffort(
-                    for: botModel,
-                    botID: botID,
-                    server: selectedServer
-                )
-            },
-            set: { newValue in
-                guard let botModel, let selectedServer else { return }
-                CharacterGenerationSettings.setThinkingEffortOverride(
                     newValue,
                     for: botModel,
                     server: selectedServer
@@ -606,13 +571,6 @@ struct ChatBotProfileView: View {
         ).swiftUIColor
     }
 
-    private var personaSubtitle: String {
-        if hasPersonaOverride {
-            return currentPersona == nil ? "Saved for this chat without a persona" : "Saved for this chat"
-        }
-        return globalPersona == nil ? "Following global persona: none" : "Following global persona"
-    }
-
     private func renderedMarkdown(from text: String) -> AttributedString {
         let normalizedText = CharacterTextFormatting.normalized(text)
         let fallback = normalizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -683,38 +641,6 @@ private struct InfoRow: View {
                 .lineLimit(lineLimit)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
-    }
-}
-
-private struct PersonaAvatarBadge: View {
-    let persona: PersonaModel?
-    var size: CGFloat
-
-    var body: some View {
-        Group {
-            if let persona {
-                if let data = persona.avatarData, let uiImage = UIImage(data: data) {
-                    Image(uiImage: uiImage)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    Image(systemName: persona.avatarSystemName)
-                        .resizable()
-                        .scaledToFit()
-                        .padding(size * 0.22)
-                        .foregroundStyle(persona.iconColor)
-                }
-            } else {
-                Image(systemName: "person.crop.circle.badge.questionmark")
-                    .resizable()
-                    .scaledToFit()
-                    .padding(size * 0.18)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(width: size, height: size)
-        .background(Color(.secondarySystemGroupedBackground), in: Circle())
-        .clipShape(Circle())
     }
 }
 

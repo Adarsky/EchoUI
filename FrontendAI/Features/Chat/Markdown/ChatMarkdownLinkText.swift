@@ -1,14 +1,15 @@
 import SwiftUI
 
-/// TextKit provides per-link hit testing and native menus, including wrapped links.
-/// Only paragraphs containing links use this bridge; unchanged text keeps its layout.
+/// TextKit keeps streaming text selectable and provides native per-link menus.
+/// Unchanged text keeps its layout; opacity animations run in Core Animation.
 struct ChatMarkdownLinkText: UIViewRepresentable {
     let text: AttributedString
+    let reveal: ChatTextRevealState
     @Environment(\.openURL) private var openURL
     @Environment(\.chatMarkdownTextColor) private var textColor
 
-    func makeUIView(context: Context) -> UITextView {
-        let view = UITextView(usingTextLayoutManager: true)
+    func makeUIView(context: Context) -> ChatMarkdownTextView {
+        let view = ChatMarkdownTextView(usingTextLayoutManager: true)
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
@@ -22,8 +23,9 @@ struct ChatMarkdownLinkText: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {
+    func updateUIView(_ view: ChatMarkdownTextView, context: Context) {
         context.coordinator.openURL = openURL
+        view.updateReveal(reveal)
         let font = context.environment.font ?? .body
         let resolvedFont = font.resolve(in: context.environment.fontResolutionContext)
         let resolvedColor = textColor.resolve(in: context.environment)
@@ -43,8 +45,11 @@ struct ChatMarkdownLinkText: UIViewRepresentable {
         view.invalidateIntrinsicContentSize()
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatMarkdownTextView, context: Context) -> CGSize? {
+        // Horizontal code scrollers ask for an unconstrained width.
+        let proposedWidth = proposal.width ?? .infinity
+        let width = proposedWidth.isFinite && proposedWidth > 0
+            ? proposedWidth : max(1, ceil(uiView.attributedText.size().width))
         return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
     }
 

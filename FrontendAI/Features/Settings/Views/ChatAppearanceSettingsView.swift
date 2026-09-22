@@ -866,8 +866,8 @@ private struct ChatAppearanceAdvancedView: View {
     var body: some View {
         Form {
             Section("Message Text") {
-                Toggle("Fade In New Markdown Blocks", isOn: $fadeInEnabled)
-                Text("Formatting appears with each update. This optional animation only fades in new blocks while streaming.")
+                Toggle("Fade In Streaming Text", isOn: $fadeInEnabled)
+                Text("New text fades in smoothly as it arrives, with Markdown formatting already applied.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

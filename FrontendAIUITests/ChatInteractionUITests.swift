@@ -1,0 +1,115 @@
+import XCTest
+
+final class ChatInteractionUITests: XCTestCase {
+    @MainActor
+    func testGreetingHasNoControlsButCompletedReplyDoes() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--streaming-chat-ui-testing", "--chat-controls-ui-testing", "--chat-greeting"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Welcome to the chat."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Previous response"].exists)
+        XCTAssertFalse(app.buttons["Next response"].exists)
+        XCTAssertFalse(app.buttons["Regenerate response"].exists)
+        app.buttons["streaming.send"].tap()
+        app.buttons["streaming.think"].tap()
+        app.buttons["streaming.reply"].tap()
+        XCTAssertFalse(app.buttons["Regenerate response"].exists)
+        app.buttons["streaming.finish"].tap()
+        XCTAssertTrue(app.buttons["Regenerate response"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(identifier: "Regenerate response").count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "Previous response").count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "Next response").count, 1)
+        attachScreenshot(app, name: "Greeting without controls above completed reply")
+    }
+
+    @MainActor
+    func testControlsWaitForCompletionAndHaveEqualTouchTargets() {
+        let app = launchManualChat()
+        app.buttons["streaming.send"].tap()
+        XCTAssertFalse(app.buttons["Regenerate response"].exists)
+        app.buttons["streaming.think"].tap()
+        XCTAssertTrue(app.buttons["chat.thinking"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Previous response"].exists)
+        XCTAssertFalse(app.buttons["Next response"].exists)
+        XCTAssertFalse(app.buttons["Regenerate response"].exists)
+        app.buttons["streaming.reply"].tap()
+        XCTAssertFalse(app.buttons["Regenerate response"].exists)
+        app.buttons["streaming.finish"].tap()
+        let regenerate = app.buttons["Regenerate response"]
+        XCTAssertTrue(regenerate.waitForExistence(timeout: 5))
+        let previous = app.buttons["Previous response"]
+        let next = app.buttons["Next response"]
+        XCTAssertEqual(previous.frame.width, next.frame.width, accuracy: 0.5)
+        XCTAssertEqual(previous.frame.height, next.frame.height, accuracy: 0.5)
+        XCTAssertEqual(previous.frame.width, regenerate.frame.width, accuracy: 0.5)
+        XCTAssertEqual(previous.frame.height, regenerate.frame.height, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(regenerate.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(regenerate.frame.height, 44)
+        attachScreenshot(app, name: "Completed reply with equal action buttons")
+        regenerate.tap()
+        XCTAssertFalse(app.buttons["Regenerate response"].exists)
+        XCTAssertFalse(app.buttons["Previous response"].exists)
+        app.buttons["streaming.think"].tap()
+        app.buttons["streaming.reply"].tap()
+        app.buttons["Stop generating"].tap()
+        XCTAssertTrue(regenerate.waitForExistence(timeout: 5))
+        XCTAssertTrue(previous.isEnabled)
+        XCTAssertTrue(next.isEnabled)
+        previous.tap()
+        XCTAssertTrue(app.staticTexts["1/2"].exists)
+        next.tap()
+        XCTAssertTrue(app.staticTexts["2/2"].exists)
+    }
+
+    @MainActor
+    func testStoppingDuringThinkingRevealsControls() {
+        let app = launchManualChat()
+        app.buttons["streaming.send"].tap()
+        app.buttons["streaming.think"].tap()
+        XCTAssertFalse(app.buttons["Regenerate response"].exists)
+        app.buttons["Stop generating"].tap()
+        XCTAssertTrue(app.buttons["Regenerate response"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["chat.thinking"].exists)
+    }
+
+    @MainActor
+    func testScrollDownButtonReturnsToLatestMessageAndHides() {
+        let app = launchManualChat(longHistory: true)
+        let button = app.buttons["chat.scroll-to-bottom"]
+        XCTAssertFalse(button.exists)
+        let scroll = app.scrollViews.firstMatch
+        scroll.swipeDown()
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertTrue(button.isHittable)
+        attachScreenshot(app, name: "Scroll to latest button above composer")
+        button.tap()
+        XCTAssertTrue(button.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["History message 24."].isHittable)
+        // Sending from history preserves the reader's position until they choose to follow.
+        scroll.swipeDown()
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        app.buttons["streaming.send"].tap()
+        XCTAssertTrue(button.exists)
+        app.buttons["streaming.think"].tap()
+        button.tap()
+        XCTAssertTrue(button.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["chat.thinking"].isHittable)
+    }
+
+    @MainActor
+    private func launchManualChat(longHistory: Bool = false) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--streaming-chat-ui-testing", "--chat-controls-ui-testing"]
+        if longHistory { app.launchArguments.append("--chat-long-history") }
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func attachScreenshot(_ app: XCUIApplication, name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

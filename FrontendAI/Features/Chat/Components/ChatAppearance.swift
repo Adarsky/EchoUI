@@ -25,7 +25,8 @@ enum ChatAppearanceStorageKeys {
     static let wallpaperBlurEnabled = "chatWallpaperBlurEnabled"
     static let wallpaperBlurRadius = "chatWallpaperBlurRadius"
     static let wallpaperTintOpacity = "chatWallpaperTintOpacity"
-    static let messageTextFadeInEnabled = "chatMessageTextFadeInEnabled"
+    // The old key controlled a block-only effect that defaulted off.
+    static let messageTextFadeInEnabled = "chatStreamingTextFadeInEnabled"
     static let messageMaterial = "chatMessageMaterial"
     static let notificationMaterial = "chatNotificationMaterial"
     static let appearanceRevision = "chatAppearanceRevision"
@@ -60,7 +61,7 @@ enum ChatAppearanceDefaults {
     static let wallpaperTintOpacity: Double = 0.14
     static let minWallpaperTintOpacity: Double = 0.0
     static let maxWallpaperTintOpacity: Double = 0.7
-    static let messageTextFadeInEnabled: Bool = false
+    static let messageTextFadeInEnabled: Bool = true
     static let messageMaterial: ChatSurfaceMaterial = .ultraThinMaterial
     static let notificationMaterial: ChatSurfaceMaterial = .glass
 
@@ -225,7 +226,7 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
         case wallpaperBlurEnabled
         case wallpaperBlurRadius
         case wallpaperTintOpacity
-        case messageTextFadeInEnabled
+        case messageTextFadeInEnabled = "streamingTextFadeInEnabled"
         case messageMaterial
         case notificationMaterial
     }
