@@ -180,6 +180,7 @@ extension ChatView {
         self.hasChatPersonaOverride = hasPersonaOverride
         messages.append(ChatMessageModel(content: currentGreeting, isUser: false, isGreeting: true))
         refreshActiveAppearance()
+        notification = .newChat
     }
 
     @MainActor

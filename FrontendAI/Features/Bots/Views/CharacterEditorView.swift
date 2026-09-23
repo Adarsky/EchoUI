@@ -76,7 +76,8 @@ struct CharacterEditorView: View {
                 footer: validationMessage ?? (hasChanges ? "Required. Defines how your character responds." : "No changes to save."),
                 text: $draft.description,
                 focusedField: $focusedField,
-                field: .description
+                field: .description,
+                prefersExpandedEditor: true
             )
         }
         .navigationTitle(bot == nil ? "New Character" : "Edit Character")
@@ -89,9 +90,11 @@ struct CharacterEditorView: View {
                     .keyboardShortcut("s", modifiers: .command)
                     .accessibilityHint(validationMessage ?? (hasChanges ? "Saves this character." : "No changes to save."))
             }
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Done", action: dismissKeyboard)
+            if focusedField != nil {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done", action: dismissKeyboard)
+                }
             }
         }
         .onChange(of: draft.name) { _, newValue in

@@ -139,7 +139,6 @@ struct ChatView: View {
             }
         }
         .onDisappear {
-            notification = nil
             persistDraftImmediately()
             guard !showCharacterProfile else { return }
             if isGenerating {

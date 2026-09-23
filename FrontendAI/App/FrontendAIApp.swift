@@ -60,7 +60,9 @@ private struct FrontendAIAppRoot: View {
     var body: some View {
         Group {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--character-profile-ui-testing") {
+            if ProcessInfo.processInfo.arguments.contains("--character-editor-ui-testing") {
+                CharacterEditorUITestHost()
+            } else if ProcessInfo.processInfo.arguments.contains("--character-profile-ui-testing") {
                 CharacterProfileUITestHost()
             } else if ProcessInfo.processInfo.arguments.contains("--streaming-chat-ui-testing") {
                 StreamingChatUITestHost()

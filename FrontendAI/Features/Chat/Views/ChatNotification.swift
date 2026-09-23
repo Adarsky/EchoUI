@@ -10,12 +10,17 @@ struct ChatNotification: Identifiable, Equatable {
     let kind: Kind
     let title: String
     let message: String
+    let symbolName: String
+
+    static var newChat: Self {
+        Self(kind: .success, title: "New chat started", message: "You’re now in a new chat.", symbolName: "square.and.pencil")
+    }
 
     static var branched: Self {
-        Self(kind: .success, title: "Chat branched", message: "You’re now in a new chat.")
+        Self(kind: .success, title: "Chat branched", message: "You’re now in a new chat.", symbolName: "arrow.triangle.branch")
     }
 
     static func error(_ title: String, message: String) -> Self {
-        Self(kind: .error, title: title, message: message)
+        Self(kind: .error, title: title, message: message, symbolName: "exclamationmark")
     }
 }

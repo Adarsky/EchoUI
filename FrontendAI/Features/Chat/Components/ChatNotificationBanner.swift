@@ -14,7 +14,7 @@ struct ChatNotificationBanner: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: notification.kind == .success ? "arrow.triangle.branch" : "exclamationmark")
+            Image(systemName: notification.symbolName)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(accent)
                 .frame(width: iconSize, height: iconSize)

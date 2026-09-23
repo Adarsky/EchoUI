@@ -29,6 +29,7 @@ struct ChatAppearanceSettingsView: View {
     @State private var showPresetSavedConfirmation = false
     @State private var presets: [ChatAppearancePreset] = []
     @State private var presetName = ""
+    @State private var previewAvailableWidth: CGFloat = 280
 
     private let previewUserMessage = "Can we tune this chat style so user bubbles stay readable while still looking clean across long replies and smaller screens?"
     private let previewBotMessage = "Yes. Adjust color, opacity, transparency, and width together. This longer sample helps you clearly see how the maxWidth slider changes wrapping and alignment in real conversations."
@@ -239,24 +240,29 @@ struct ChatAppearanceSettingsView: View {
     }
 
     private var previewCard: some View {
-        ZStack {
-            previewBackground
-
-            VStack(spacing: 10) {
-                HStack {
-                    Spacer(minLength: 28)
-                    previewBubble(text: previewUserMessage, isUser: true)
-                }
-
-                HStack {
-                    previewBubble(text: previewBotMessage, isUser: false)
-                    Spacer(minLength: 28)
-                }
-            }
-            .padding(12)
+        VStack(spacing: 12) {
+            ChatAppearancePreviewRow(
+                text: previewUserMessage,
+                isUser: true,
+                availableWidth: previewAvailableWidth,
+                botName: botName ?? "Bot"
+            )
+            ChatAppearancePreviewRow(
+                text: previewBotMessage,
+                isUser: false,
+                availableWidth: previewAvailableWidth,
+                botName: botName ?? "Bot"
+            )
         }
+        .environment(\.chatAppearance, appearance)
+        .padding(12)
         .frame(maxWidth: .infinity)
-        .frame(minHeight: 180)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+            previewAvailableWidth = max(1, width - 24)
+        }
+        .background {
+            previewBackground
+        }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
@@ -275,29 +281,10 @@ struct ChatAppearanceSettingsView: View {
                             .frame(width: geo.size.width, height: geo.size.height)
                     )
             } else {
-                Color(.secondarySystemGroupedBackground)
+                Color(.systemBackground)
                     .frame(width: geo.size.width, height: geo.size.height)
             }
         }
-    }
-
-    private func previewBubble(text: String, isUser: Bool) -> some View {
-        Text(text)
-            .font(.subheadline)
-            .lineLimit(nil)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(
-                maxWidth: 280 * (isUser ? appearance.clampedUserMessageBubbleWidthRatio : appearance.clampedBotMessageBubbleWidthRatio),
-                alignment: isUser ? .trailing : .leading
-            )
-            .background(previewBubbleBackground(isUser: isUser))
-            .overlay(
-                RoundedRectangle(cornerRadius: previewBubbleCornerRadius(isUser: isUser), style: .continuous)
-                    .stroke(previewBubbleStrokeColor(isUser: isUser), lineWidth: 1)
-            )
-            .foregroundStyle(previewBubbleTextColor(isUser: isUser))
     }
 
     @ViewBuilder
@@ -433,41 +420,6 @@ struct ChatAppearanceSettingsView: View {
                     snapshot[keyPath: keyPath] = newValue
                 }
             }
-        )
-    }
-
-    private func previewBubbleFillColor(isUser: Bool) -> Color {
-        if isUser {
-            return appearance.userBubbleTransparent ? .clear : userBubbleColorBinding.wrappedValue
-        }
-        return appearance.botBubbleTransparent ? .clear : botBubbleColorBinding.wrappedValue
-    }
-
-    @ViewBuilder
-    private func previewBubbleBackground(isUser: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: previewBubbleCornerRadius(isUser: isUser), style: .continuous)
-        shape.fill(previewBubbleFillColor(isUser: isUser))
-        if !(isUser ? appearance.userBubbleTransparent : appearance.botBubbleTransparent) {
-            ChatMaterialBackground(material: appearance.messageMaterial, shape: shape)
-        }
-    }
-
-    private func previewBubbleStrokeColor(isUser: Bool) -> Color {
-        let isTransparent = isUser ? appearance.userBubbleTransparent : appearance.botBubbleTransparent
-        return isTransparent ? Color.primary.opacity(0.12) : Color.clear
-    }
-
-    private func previewBubbleTextColor(isUser: Bool) -> Color {
-        let isTransparent = isUser ? appearance.userBubbleTransparent : appearance.botBubbleTransparent
-        if isTransparent { return .primary }
-        return isUser ? .white : .primary
-    }
-
-    private func previewBubbleCornerRadius(isUser: Bool) -> CGFloat {
-        CGFloat(
-            isUser
-                ? appearance.clampedUserMessageBubbleCornerRadius
-                : appearance.clampedBotMessageBubbleCornerRadius
         )
     }
 
@@ -711,16 +663,22 @@ private struct BubbleAppearanceEditor: View {
     @Binding var transparent: Bool
     @Binding var widthRatio: Double
     @Binding var cornerRadius: Double
+    @State private var previewAvailableWidth: CGFloat = 280
 
     var body: some View {
         Form {
             Section("Preview") {
-                HStack {
-                    if isUser { Spacer(minLength: 40) }
-                    sampleBubble
-                    if !isUser { Spacer(minLength: 40) }
-                }
+                ChatAppearancePreviewRow(
+                    text: sampleText,
+                    isUser: isUser,
+                    availableWidth: previewAvailableWidth
+                )
+                .environment(\.chatAppearance, previewAppearance)
                 .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    previewAvailableWidth = max(1, width)
+                }
             }
 
             Section("Bubble") {
@@ -763,34 +721,28 @@ private struct BubbleAppearanceEditor: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var sampleBubble: some View {
-        Text(sampleText)
-            .font(.subheadline)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .frame(maxWidth: 280 * widthRatio, alignment: isUser ? .trailing : .leading)
-            .background(bubbleBackground)
-            .overlay(
-                RoundedRectangle(cornerRadius: CGFloat(cornerRadius), style: .continuous)
-                    .stroke(transparent ? Color.primary.opacity(0.12) : Color.clear, lineWidth: 1)
-            )
-            .foregroundStyle(textColor)
-    }
-
-    private var bubbleBackground: some View {
-        let shape = RoundedRectangle(cornerRadius: CGFloat(cornerRadius), style: .continuous)
-        return ZStack {
-            shape.fill(transparent ? Color.clear : color)
-            if !transparent {
-                ChatMaterialBackground(material: material, shape: shape)
-            }
+    private var previewAppearance: ChatAppearanceSnapshot {
+        var snapshot = ChatAppearanceSnapshot.defaultValue
+        let rgba = ChatAppearanceColor.rgbaComponents(for: color)
+        snapshot.messageMaterial = material
+        if isUser {
+            snapshot.userBubbleRed = rgba.red
+            snapshot.userBubbleGreen = rgba.green
+            snapshot.userBubbleBlue = rgba.blue
+            snapshot.userBubbleOpacity = rgba.alpha
+            snapshot.userBubbleTransparent = transparent
+            snapshot.userMessageBubbleWidthRatio = widthRatio
+            snapshot.userMessageBubbleCornerRadius = cornerRadius
+        } else {
+            snapshot.botBubbleRed = rgba.red
+            snapshot.botBubbleGreen = rgba.green
+            snapshot.botBubbleBlue = rgba.blue
+            snapshot.botBubbleOpacity = rgba.alpha
+            snapshot.botBubbleTransparent = transparent
+            snapshot.botMessageBubbleWidthRatio = widthRatio
+            snapshot.botMessageBubbleCornerRadius = cornerRadius
         }
-    }
-
-    private var textColor: Color {
-        if transparent { return .primary }
-        return isUser ? .white : .primary
+        return snapshot
     }
 }
 

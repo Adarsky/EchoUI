@@ -7,8 +7,10 @@ struct CharacterTextEditorSection: View {
     @Binding var text: String
     var focusedField: FocusState<CharacterEditorField?>.Binding
     let field: CharacterEditorField
+    var prefersExpandedEditor = false
 
     @State private var isExpanded = false
+    @State private var expandedText = ""
 
     var body: some View {
         Section {
@@ -28,13 +30,25 @@ struct CharacterTextEditorSection: View {
                     .buttonStyle(.borderless)
                 }
                 Divider()
-                TextField(placeholder, text: $text, axis: .vertical)
-                    .lineLimit(4...7)
-                    .focused(focusedField, equals: field)
-                    .accessibilityLabel(title)
+                if prefersExpandedEditor {
+                    Button(action: expand) {
+                        Text(text.isEmpty ? placeholder : String(text.prefix(280)))
+                            .lineLimit(4)
+                            .foregroundStyle(text.isEmpty ? .secondary : .primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit \(title)")
+                } else {
+                    TextField(placeholder, text: $text, axis: .vertical)
+                        .lineLimit(4...7)
+                        .focused(focusedField, equals: field)
+                        .accessibilityLabel(title)
+                }
             }
-            .sheet(isPresented: $isExpanded) {
-                ExpandedTextEditorSheet(text: $text, title: title, placeholder: placeholder)
+            .sheet(isPresented: $isExpanded, onDismiss: finishEditing) {
+                ExpandedTextEditorSheet(text: $expandedText, title: title, placeholder: placeholder)
             }
         } header: {
             Text(title)
@@ -45,6 +59,13 @@ struct CharacterTextEditorSection: View {
 
     private func expand() {
         focusedField.wrappedValue = nil
+        expandedText = text
         isExpanded = true
+    }
+
+    private func finishEditing() {
+        if text != expandedText {
+            text = expandedText
+        }
     }
 }

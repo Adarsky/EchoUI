@@ -57,23 +57,21 @@ private struct ThinkingReasoningSheet: View {
             ScrollView(.vertical, showsIndicators: true) {
                 if msg.thinkingContent.isEmpty {
                     Text("No reasoning available yet.")
-                        .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     ChatMarkdownView(
                         blocks: msg.thinkingMarkdownBlocks,
                         fadesStreamingText: msg.isStreaming && chatAppearance.messageTextFadeInEnabled,
-                        textColor: .secondary
+                        textColor: .white
                     )
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 10)
-        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
     }
 }
 
@@ -84,7 +82,6 @@ private struct ThinkingShimmerTitle: View {
 
     var body: some View {
         Text(text)
-            .foregroundStyle(.secondary)
             .opacity(opacity)
             .onAppear {
                 guard !reduceMotion else { opacity = 1; return }
