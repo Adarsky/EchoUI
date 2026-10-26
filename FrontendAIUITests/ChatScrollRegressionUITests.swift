@@ -86,6 +86,51 @@ final class ChatScrollRegressionUITests: XCTestCase {
     }
 
     @MainActor
+    func testMessagesStayHorizontallyAlignedThroughSendStreamAndRetry() {
+        let app = launch(["--chat-greeting"])
+        assertMessageAlignment(app)
+        app.buttons["Send message"].tap()
+        assertMessageAlignment(app)
+        app.buttons["streaming.think"].tap()
+        assertMessageAlignment(app)
+        app.buttons["streaming.reply"].tap()
+        assertMessageAlignment(app)
+        app.buttons["streaming.fail"].tap()
+        XCTAssertTrue(app.buttons["Try Again"].waitForExistence(timeout: 5))
+        assertMessageAlignment(app)
+        app.buttons["Try Again"].tap()
+        assertMessageAlignment(app)
+        app.buttons["streaming.reply"].tap()
+        app.buttons["streaming.finish"].tap()
+        assertMessageAlignment(app)
+        app.buttons["Previous response"].tap()
+        assertMessageAlignment(app)
+        app.buttons["Next response"].tap()
+        assertMessageAlignment(app)
+    }
+
+    @MainActor
+    private func assertMessageAlignment(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let scroll = app.scrollViews.firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5), file: file, line: line)
+        let viewport = scroll.frame
+        let visibleText = scroll.staticTexts.allElementsBoundByIndex.filter { $0.isHittable }
+        XCTAssertFalse(visibleText.isEmpty, file: file, line: line)
+        for text in visibleText {
+            XCTAssertGreaterThanOrEqual(text.frame.minX, viewport.minX + 15 - 1, file: file, line: line)
+            XCTAssertLessThanOrEqual(text.frame.maxX, viewport.maxX - 15 + 1, file: file, line: line)
+        }
+        let greeting = app.staticTexts["Welcome to the chat."]
+        if greeting.isHittable {
+            XCTAssertEqual(greeting.frame.minX, viewport.minX + 27, accuracy: 1, file: file, line: line)
+        }
+        let retry = app.buttons["Try Again"]
+        if retry.isHittable {
+            XCTAssertGreaterThanOrEqual(retry.frame.minX, viewport.minX + 31 - 1, file: file, line: line)
+        }
+    }
+
+    @MainActor
     private func launch(_ flags: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--streaming-chat-ui-testing", "--chat-controls-ui-testing"] + flags

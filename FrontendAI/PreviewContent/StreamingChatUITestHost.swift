@@ -63,6 +63,11 @@ struct StreamingChatUITestHost: View {
                             .accessibilityIdentifier("streaming.think")
                         Button("Reply") { messages.last?.appendChunk("</think>A formatted **reply** is arriving.", to: messages.last?.currentIndex ?? 0) }
                             .accessibilityIdentifier("streaming.reply")
+                        Button("Fail") {
+                            messages.last?.setFailure(.classified(message: "Request rejected by the API (HTTP 402)."))
+                            stop()
+                        }
+                        .accessibilityIdentifier("streaming.fail")
                         Button("Finish", action: finish)
                             .accessibilityIdentifier("streaming.finish")
                     }

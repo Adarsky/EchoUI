@@ -231,7 +231,8 @@ private struct ChatMessageStack: View {
             }
         }
         .scrollTargetLayout()
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // Keep lazy layout changes from changing the scroll content's horizontal extent.
+        .frame(width: availableWidth, alignment: .leading)
     }
 }
 
