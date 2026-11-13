@@ -43,6 +43,12 @@ struct ChatBranchingTests {
         #expect(copiedMessages.last?.variants == ["First version", "Second version"])
         #expect(copiedMessages.last?.currentVariantIndex == 1)
         #expect(branch.parentHistoryID == parent.historyID)
+        #expect(branch.branchPointMessageID == copiedMessages.last?.id)
+        #expect(branch.branchedAt == branch.date)
+        let marker = try #require(ChatBranchMarker(history: branch))
+        #expect(marker.afterMessageID == copiedMessages.last?.id)
+        #expect(marker.date == branch.branchedAt)
+        #expect(ChatBranchMarker(history: parent) == nil)
         #expect(branch.personaID == personaID)
         #expect(branch.hasPersonaOverride)
 
@@ -104,8 +110,136 @@ struct ChatBranchingTests {
         try context.save()
 
         #expect(branch.parentHistoryID == nil)
+        #expect(branch.branchedAt == nil)
+        #expect(branch.branchPointMessageID == nil)
+        #expect(ChatBranchMarker(history: branch) == nil)
         #expect(try context.fetchCount(FetchDescriptor<ChatHistory>()) == 1)
         #expect(try context.fetchCount(FetchDescriptor<ChatMessageEntity>()) == 1)
+    }
+
+    @Test @MainActor
+    func branchMarkerSurvivesContinuingAndReopening() throws {
+        let (container, bot) = try makeContainerAndBot()
+        let context = container.mainContext
+        let reply = ChatMessageEntity(text: "Fork here", isUser: false, index: 0)
+        let parent = ChatHistory(messages: [reply], bot: bot)
+        context.insert(parent)
+        let branch = try #require(ChatHistoryPersistence.createBranch(
+            from: parent, throughMessageID: reply.id, context: context
+        ))
+        let originalDate = Date(timeIntervalSince1970: 1_700_000_000)
+        branch.branchedAt = originalDate
+        let copiedReply = try #require(branch.messages.first)
+        _ = try ChatHistoryWriter.save(
+            messages: [ChatMessageModel(id: copiedReply.id, content: copiedReply.text, isUser: false),
+                       ChatMessageModel(content: "Continue the branch", isUser: true)],
+            history: branch, bot: bot, personaID: nil, hasPersonaOverride: false, context: context
+        )
+
+        let reopened = try #require(try ModelContext(container).fetch(FetchDescriptor<ChatHistory>())
+            .first(where: { $0.historyID == branch.historyID }))
+        let marker = try #require(ChatBranchMarker(history: reopened))
+        #expect(marker.date == originalDate)
+        #expect(marker.date != reopened.date)
+        #expect(marker.afterMessageID == copiedReply.id)
+        #expect(reopened.messages.count == 2)
+        #expect(parent.messages.map(\.text) == ["Fork here"])
+    }
+
+    @Test @MainActor
+    func deletingCopiedMessagesKeepsTheDividerBeforeBranchOnlyMessages() throws {
+        let (container, bot) = try makeContainerAndBot()
+        let context = container.mainContext
+        let greeting = ChatMessageEntity(text: "Hello", isUser: false, index: 0)
+        let reply = ChatMessageEntity(text: "Fork here", isUser: false, index: 1)
+        let parent = ChatHistory(messages: [greeting, reply], bot: bot)
+        context.insert(parent)
+        let branch = try #require(ChatHistoryPersistence.createBranch(
+            from: parent, throughMessageID: reply.id, context: context
+        ))
+        try context.save()
+        let copiedGreeting = try #require(branch.messages.first(where: { $0.index == 0 }))
+        let continuation = ChatMessageModel(content: "Only in this branch", isUser: true)
+        _ = try ChatHistoryWriter.save(
+            messages: [ChatMessageModel(id: copiedGreeting.id, content: "Hello", isUser: false), continuation],
+            history: branch, bot: bot, personaID: nil, hasPersonaOverride: false, context: context
+        )
+        #expect(branch.branchPointMessageID == copiedGreeting.id)
+
+        _ = try ChatHistoryWriter.save(
+            messages: [continuation], history: branch, bot: bot, personaID: nil,
+            hasPersonaOverride: false, context: context
+        )
+        let marker = try #require(ChatBranchMarker(history: branch))
+        #expect(marker.afterMessageID == nil)
+        #expect(branch.messages.map(\.text) == ["Only in this branch"])
+    }
+
+    @Test @MainActor
+    func failedSaveRestoresTheBranchPoint() throws {
+        let (container, bot) = try makeContainerAndBot()
+        let context = container.mainContext
+        let reply = ChatMessageEntity(text: "Keep the fork", isUser: false, index: 0)
+        let parent = ChatHistory(messages: [reply], bot: bot)
+        context.insert(parent)
+        let branch = try #require(ChatHistoryPersistence.createBranch(
+            from: parent, throughMessageID: reply.id, context: context
+        ))
+        try context.save()
+        let originalPoint = branch.branchPointMessageID
+        let originalDate = branch.branchedAt
+
+        #expect(throws: CocoaError.self) {
+            _ = try ChatHistoryWriter.save(
+                messages: [], history: branch, bot: bot, personaID: nil, hasPersonaOverride: false,
+                context: context, saveContext: { _ in throw CocoaError(.fileWriteOutOfSpace) }
+            )
+        }
+        #expect(branch.branchPointMessageID == originalPoint)
+        #expect(branch.branchedAt == originalDate)
+        #expect(branch.messages.count == 1)
+        try context.save()
+        let reopened = try #require(try ModelContext(container).fetch(FetchDescriptor<ChatHistory>())
+            .first(where: { $0.historyID == branch.historyID }))
+        #expect(reopened.branchPointMessageID == originalPoint)
+    }
+
+    @Test @MainActor
+    func nestedBranchHasItsOwnForkAndImmediateParent() throws {
+        let (container, bot) = try makeContainerAndBot()
+        let context = container.mainContext
+        let reply = ChatMessageEntity(text: "Fork here", isUser: false, index: 0)
+        let parent = ChatHistory(messages: [reply], bot: bot)
+        context.insert(parent)
+        let branch = try #require(ChatHistoryPersistence.createBranch(
+            from: parent, throughMessageID: reply.id, context: context
+        ))
+        let copiedReply = try #require(branch.messages.first)
+        let nested = try #require(ChatHistoryPersistence.createBranch(
+            from: branch, throughMessageID: copiedReply.id, context: context
+        ))
+        #expect(nested.parentHistoryID == branch.historyID)
+        #expect(nested.branchPointMessageID == nested.messages.first?.id)
+        #expect(nested.branchPointMessageID != branch.branchPointMessageID)
+        #expect(nested.branchedAt != nil)
+    }
+
+    @Test @MainActor
+    func legacyBranchKeepsItsOriginAndFreezesTheFallbackDateOnSave() throws {
+        let (container, bot) = try makeContainerAndBot()
+        let context = container.mainContext
+        let originalDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let branch = ChatHistory(parentHistoryID: UUID(), messages: [], date: originalDate, bot: bot)
+        context.insert(branch)
+        let marker = try #require(ChatBranchMarker(history: branch))
+        #expect(marker.afterMessageID == nil)
+        #expect(marker.date == originalDate)
+        _ = try ChatHistoryWriter.save(
+            messages: [ChatMessageModel(content: "Continue", isUser: true)],
+            history: branch, bot: bot, personaID: nil, hasPersonaOverride: false, context: context
+        )
+        #expect(branch.branchedAt == originalDate)
+        #expect(ChatBranchMarker(history: branch)?.date == originalDate)
     }
 
     @MainActor

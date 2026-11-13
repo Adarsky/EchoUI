@@ -9,19 +9,20 @@ final class CharacterProfileUITests: XCTestCase {
     func testHistoryPushesFromProfileAndSelectionReturnsToChat() {
         let app = launchProfile()
         app.buttons["History"].tap()
-        XCTAssertTrue(app.navigationBars["Luna History"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["History"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["character.persona-picker"].isHittable)
-        app.navigationBars["Luna History"].buttons.firstMatch.tap()
+        attachScreenshot(app, name: "Minimal conversation history")
+        app.navigationBars["History"].buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["character.persona-picker"].waitForExistence(timeout: 5))
 
         app.buttons["History"].tap()
         app.buttons.containing(.staticText, identifier: "Luna: An earlier conversation.").firstMatch.tap()
         XCTAssertTrue(app.staticTexts["An earlier conversation."].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.navigationBars["Luna History"].exists)
+        XCTAssertFalse(app.navigationBars["History"].exists)
         XCTAssertFalse(app.buttons["character.persona-picker"].exists)
         app.buttons["Luna"].tap()
         app.buttons["History"].tap()
-        XCTAssertTrue(app.navigationBars["Luna History"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["History"].waitForExistence(timeout: 5))
     }
 
     @MainActor

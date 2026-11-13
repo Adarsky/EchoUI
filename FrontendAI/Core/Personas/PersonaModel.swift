@@ -10,6 +10,7 @@ class PersonaModel: Identifiable  {
     var avatarSystemName: String
     var iconColorName: String
     var avatarData: Data?
+    var parentPersonaID: UUID? = nil
 
     init(
         id: UUID = UUID(),
@@ -17,7 +18,8 @@ class PersonaModel: Identifiable  {
         systemPrompt: String,
         avatarSystemName: String,
         iconColorName: String,
-        avatarData: Data? = nil
+        avatarData: Data? = nil,
+        parentPersonaID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -25,6 +27,7 @@ class PersonaModel: Identifiable  {
         self.avatarSystemName = avatarSystemName
         self.iconColorName = iconColorName
         self.avatarData = avatarData
+        self.parentPersonaID = parentPersonaID
     }
 
     var iconColor: Color {

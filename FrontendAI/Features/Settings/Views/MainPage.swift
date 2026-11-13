@@ -31,10 +31,8 @@ enum MainPageAPIStatusDisplayStyle: String, CaseIterable, Identifiable {
 
 struct MainPage: View {
     @State private var showSheetSettings = false
-    @State private var showSheetPersona = false
     @State private var showAPIManagerSheet = false
     @State private var chatNavigationPath: [MainPageRoute] = []
-    @State private var shouldOpenCreatePersonaAfterPersonaSheetDismisses = false
     @State private var botForFolderAssignment: BotModel?
     @State private var draftsByBotID: [UUID: String] = [:]
 
@@ -57,6 +55,7 @@ struct MainPage: View {
     @State private var showsPrivateFolderAuthenticationAlert = false
 
     @Query var bots: [BotModel]
+    @Query private var chatHistories: [ChatHistory]
     @Query(sort: [SortDescriptor(\ChatFolder.sortIndex), SortDescriptor(\ChatFolder.name)]) private var chatFolders: [ChatFolder]
     @Environment(\.modelContext) var modelContext
     
@@ -154,7 +153,10 @@ struct MainPage: View {
     }
 
     private var regularBots: [BotModel] {
-        visibleBots.filter { !ChatFolderOrganization.isPinned($0, in: selectedChatFolder) }
+        ChatListOrdering.byLastConversation(
+            visibleBots.filter { !ChatFolderOrganization.isPinned($0, in: selectedChatFolder) },
+            histories: chatHistories
+        )
     }
 
     private var selectedChatFolder: ChatFolder? {
@@ -207,23 +209,6 @@ struct MainPage: View {
                 .navigationDestination(for: MainPageRoute.self) { route in
                     MainPageDestinationView(route: route)
                 }
-        }
-        .sheet(
-            isPresented: $showSheetPersona,
-            onDismiss: {
-                if shouldOpenCreatePersonaAfterPersonaSheetDismisses {
-                    shouldOpenCreatePersonaAfterPersonaSheetDismisses = false
-                    chatNavigationPath.append(.createPersona)
-                }
-            }
-        ) {
-            PersonaSheetView(
-                isPresented: $showSheetPersona,
-                onCreatePersona: {
-                    shouldOpenCreatePersonaAfterPersonaSheetDismisses = true
-                    showSheetPersona = false
-                }
-            )
         }
         .sheet(isPresented: $showSheetSettings) {
             SettingsSheetView(
@@ -324,7 +309,7 @@ struct MainPage: View {
     }
 
     private func openPersonas() {
-        showSheetPersona = true
+        chatNavigationPath.append(.personas)
     }
 
     private var homePage: some View {
@@ -362,7 +347,7 @@ struct MainPage: View {
                 Spacer()
 
                 Button {
-                    showSheetPersona = true
+                    openPersonas()
                 } label: {
                     Image(systemName: "person.circle.fill")
                         .font(.title3)
@@ -384,7 +369,8 @@ struct MainPage: View {
     }
 
     private var chatList: some View {
-        List {
+        let historiesByBotID = Dictionary(grouping: chatHistories, by: \.botID)
+        return List {
             if chatFoldersEnabled && !bots.isEmpty {
                 FolderPickerView(
                     folders: chatFolders,
@@ -415,14 +401,14 @@ struct MainPage: View {
                     .transition(chatFolderListTransition)
             } else if pinnedBots.isEmpty {
                 ForEach(regularBots) { bot in
-                    chatRow(for: bot)
+                    chatRow(for: bot, histories: historiesByBotID[bot.id] ?? [])
                         .id(chatListAnimationID(for: bot))
                         .transition(chatFolderListTransition)
                 }
             } else {
                 Section() {
                     ForEach(pinnedBots) { bot in
-                        chatRow(for: bot)
+                        chatRow(for: bot, histories: historiesByBotID[bot.id] ?? [])
                             .id(chatListAnimationID(for: bot))
                             .transition(chatFolderListTransition)
                     }
@@ -434,7 +420,7 @@ struct MainPage: View {
                 if !regularBots.isEmpty {
                     Section("All chats") {
                         ForEach(regularBots) { bot in
-                            chatRow(for: bot)
+                            chatRow(for: bot, histories: historiesByBotID[bot.id] ?? [])
                                 .id(chatListAnimationID(for: bot))
                                 .transition(chatFolderListTransition)
                         }
@@ -490,8 +476,8 @@ struct MainPage: View {
     }
     
     @ViewBuilder
-    private func chatRow(for bot: BotModel) -> some View {
-        let preview = latestChatPreview(for: bot, in: modelContext)
+    private func chatRow(for bot: BotModel, histories: [ChatHistory]) -> some View {
+        let preview = latestChatPreview(for: bot, histories: histories)
         ChatListRow(
             title: bot.name,
             subtitle: preview.subtitle,
@@ -672,16 +658,8 @@ private struct ChatPreviewData {
     let dateText: String
 }
 
-private func latestChatPreview(for bot: BotModel, in context: ModelContext) -> ChatPreviewData {
-    let botID = bot.id
-    let descriptor = FetchDescriptor<ChatHistory>(
-        predicate: #Predicate { $0.botID == botID }
-    )
-
-    guard
-        let histories = try? context.fetch(descriptor),
-        !histories.isEmpty
-    else {
+private func latestChatPreview(for bot: BotModel, histories: [ChatHistory]) -> ChatPreviewData {
+    guard !histories.isEmpty else {
         return ChatPreviewData(subtitle: "No messages yet", dateText: formattedMainPageDate(from: bot.date))
     }
 

@@ -62,10 +62,14 @@ private struct FrontendAIAppRoot: View {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--character-editor-ui-testing") {
                 CharacterEditorUITestHost()
+            } else if ProcessInfo.processInfo.arguments.contains("--personas-ui-testing") {
+                PersonasUITestHost()
             } else if ProcessInfo.processInfo.arguments.contains("--character-profile-ui-testing") {
                 CharacterProfileUITestHost()
             } else if ProcessInfo.processInfo.arguments.contains("--streaming-chat-ui-testing") {
                 StreamingChatUITestHost()
+            } else if ProcessInfo.processInfo.arguments.contains("--branching-chat-ui-testing") {
+                BranchingChatUITestHost()
             } else if ProcessInfo.processInfo.arguments.contains("--markdown-ui-testing") {
                 MarkdownUITestHost()
             } else if ProcessInfo.processInfo.arguments.contains("--message-editor-ui-testing") {

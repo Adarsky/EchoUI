@@ -22,7 +22,8 @@ extension ChatView {
                 placeholder: "Message \(bot.name)"
             ),
             completedResponseCount: completedResponseCount,
-            historyID: currentHistory?.historyID
+            historyID: currentHistory?.historyID,
+            branch: ChatBranchMarker(history: currentHistory)
         )
     }
 
@@ -44,7 +45,8 @@ extension ChatView {
             composer: ChatScreenActions.Composer(
                 send: sendMessage,
                 stop: stopGeneration
-            )
+            ),
+            openParentChat: openParentChat
         )
     }
 

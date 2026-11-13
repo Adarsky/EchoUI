@@ -7,19 +7,17 @@ struct ChatHistoryListView: View {
     var onSelectHistory: ((ChatHistory) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
 
     @State private var histories: [ChatHistory] = []
     @State private var expandedHistoryIDs: Set<UUID> = []
 
     private enum HistoryBucket: String, CaseIterable, Identifiable {
         case last3Days = "Last 3 Days"
-        case thisWeek = "This Week"
-        case lastMonth = "Last Month"
-        case moreThanMonthAgo = "More Than a Month Ago"
+        case thisWeek = "Last 7 Days"
+        case lastMonth = "Last 30 Days"
+        case moreThanMonthAgo = "Older"
 
         var id: String { rawValue }
     }
@@ -41,86 +39,69 @@ struct ChatHistoryListView: View {
     }
 
     var body: some View {
-        ZStack {
-            ScrollView {
-                if histories.isEmpty {
-                    Text("No history found for \(botName).")
-                        .foregroundColor(.secondary)
-                        .padding()
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 10, pinnedViews: [.sectionHeaders]) {
-                        ForEach(sectionedHistories) { section in
-                            Section {
-                                ForEach(historyTreeEntries(startingWith: section.items)) { entry in
-                                    ChatHistoryRowView(
-                                        history: entry.history,
-                                        botName: botName,
-                                        depth: entry.depth,
-                                        directBranchCount: entry.directBranchCount,
-                                        isExpanded: isExpanded(entry.history),
-                                        onSelect: {
-                                            if let onSelectHistory {
-                                                onSelectHistory(entry.history)
-                                            } else {
-                                                dismiss()
-                                            }
-                                        },
-                                        onToggleExpansion: {
-                                            toggleExpansion(for: entry.history)
-                                        },
-                                        onDelete: {
-                                            deleteHistory(entry.history)
-                                        }
-                                    )
-                                    .padding(.horizontal, 16)
-                                    .padding(.top, 4)
+        List {
+            if !histories.isEmpty {
+                Section {
+                    Text("\(botName) · \(histories.count) \(histories.count == 1 ? "conversation" : "conversations")")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .listRowSeparator(.hidden)
+                }
+            }
+
+            ForEach(sectionedHistories) { section in
+                Section {
+                    ForEach(historyTreeEntries(startingWith: section.items)) { entry in
+                        ChatHistoryRowView(
+                            history: entry.history,
+                            botName: botName,
+                            depth: entry.depth,
+                            directBranchCount: entry.directBranchCount,
+                            isExpanded: isExpanded(entry.history),
+                            onSelect: {
+                                if let onSelectHistory {
+                                    onSelectHistory(entry.history)
+                                } else {
+                                    dismiss()
                                 }
-                            } header: {
-                                HStack {
-                                    Text(section.title)
-                                        .font(.headline)
-                                        .foregroundColor(.primary)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
+                            },
+                            onToggleExpansion: {
+                                toggleExpansion(for: entry.history)
+                            },
+                            onDelete: {
+                                deleteHistory(entry.history)
+                            }
+                        )
+                        .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20))
+                        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                        .swipeActions(edge: .trailing) {
+                            Button("Delete", systemImage: "trash", role: .destructive) {
+                                deleteHistory(entry.history)
                             }
                         }
                     }
-                    .padding(.vertical, 8)
+                } header: {
+                    Text(section.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .textCase(nil)
                 }
             }
-            historyBottomFade
         }
-        .navigationTitle("\(botName) History")
-        .onAppear {
-            loadHistory()
-        }
-    }
-
-    private var historyBottomFade: some View {
-        GeometryReader { geo in
-            Rectangle()
-                .fill(historyFadeColor)
-                .frame(height: geo.safeAreaInsets.bottom + 70)
-                .mask(
-                    LinearGradient(
-                        gradient: Gradient(stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .clear, location: 1)
-                        ]),
-                        startPoint: .bottom,
-                        endPoint: .top
-                    )
+        .listStyle(.plain)
+        .listSectionSpacing(8)
+        .overlay {
+            if histories.isEmpty {
+                ContentUnavailableView(
+                    "No Conversations Yet",
+                    systemImage: "clock",
+                    description: Text("Your conversations with \(botName) will appear here.")
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .ignoresSafeArea(edges: .bottom)
+            }
         }
-        .allowsHitTesting(false)
-    }
-
-    private var historyFadeColor: Color {
-        colorScheme == .light ? .white : .black
+        .navigationTitle("History")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear(perform: loadHistory)
     }
 
     private func loadHistory() {
@@ -240,7 +221,7 @@ struct ChatHistoryListView: View {
         let now = Date()
         let threeDaysAgo = calendar.date(byAdding: .day, value: -3, to: now) ?? now
         let weekAgo = calendar.date(byAdding: .day, value: -7, to: now) ?? now
-        let monthAgo = calendar.date(byAdding: .month, value: -1, to: now) ?? now
+        let monthAgo = calendar.date(byAdding: .day, value: -30, to: now) ?? now
 
         if date >= threeDaysAgo {
             return .last3Days
@@ -255,9 +236,7 @@ struct ChatHistoryListView: View {
     }
 
     private func displayDate(for history: ChatHistory) -> Date {
-        let lastMessage = history.messages
-            .sorted(by: { $0.index < $1.index })
-            .last
+        let lastMessage = history.messages.max(by: { $0.index < $1.index })
         return lastMessage?.timestamp ?? history.date
     }
 

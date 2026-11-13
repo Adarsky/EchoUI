@@ -18,6 +18,9 @@ enum ChatHistoryWriter {
             throw CocoaError(.validationMissingMandatoryProperty)
         }
         let previousState = history.map(Snapshot.init)
+        let retainedBranchPointID = history?.retainedBranchPointMessageID(
+            in: Set(persistableMessages.map(\.id))
+        )
 
         do {
             var existingEntitiesByID: [UUID: ChatMessageEntity] = [:]
@@ -40,6 +43,10 @@ enum ChatHistoryWriter {
 
             let savedHistory: ChatHistory
             if let history {
+                history.branchPointMessageID = retainedBranchPointID
+                if history.parentHistoryID != nil, history.branchedAt == nil {
+                    history.branchedAt = history.date
+                }
                 ChatHistoryPersistence.replaceMessages(in: history, with: entities, context: context)
                 savedHistory = history
             } else {
@@ -65,6 +72,8 @@ enum ChatHistoryWriter {
     private struct Snapshot {
         let history: ChatHistory
         let historyID: UUID?
+        let branchedAt: Date?
+        let branchPointMessageID: UUID?
         let date: Date
         let personaID: UUID?
         let hasPersonaOverride: Bool
@@ -73,6 +82,8 @@ enum ChatHistoryWriter {
         init(_ history: ChatHistory) {
             self.history = history
             historyID = history.historyID
+            branchedAt = history.branchedAt
+            branchPointMessageID = history.branchPointMessageID
             date = history.date
             personaID = history.personaID
             hasPersonaOverride = history.hasPersonaOverride
@@ -81,6 +92,8 @@ enum ChatHistoryWriter {
 
         func restore() {
             history.historyID = historyID
+            history.branchedAt = branchedAt
+            history.branchPointMessageID = branchPointMessageID
             history.date = date
             history.personaID = personaID
             history.hasPersonaOverride = hasPersonaOverride

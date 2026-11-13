@@ -10,99 +10,134 @@ struct ChatHistoryRowView: View {
     let onToggleExpansion: () -> Void
     let onDelete: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
+        let messages = history.messages.sorted { $0.index < $1.index }
+        let title = conversationTitle(in: messages)
+        let date = messages.last?.timestamp ?? history.date
+
         HStack(alignment: .top, spacing: 8) {
-            hierarchyControl
+            if depth > 0 {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.subheadline)
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, 3)
+                    .accessibilityHidden(true)
+            }
 
-            Button(action: onSelect) {
-                VStack(alignment: .leading, spacing: 6) {
-                    lastMessagePreview
-                        .font(.body)
-                        .lineLimit(2)
-
-                    HStack(spacing: 10) {
-                        Text("\(history.messages.count) messages")
-                            .foregroundStyle(.gray)
-                            .font(.system(.caption, design: .monospaced))
-
-                        if directBranchCount > 0 {
-                            Label(
-                                "\(directBranchCount) \(directBranchCount == 1 ? "branch" : "branches")",
-                                systemImage: "arrow.triangle.branch"
-                            )
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Button(action: onSelect) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            Text(title)
+                                .font(.headline)
+                                .lineLimit(2)
+                            timestamp(date)
+                        } else {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(title)
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                timestamp(date)
+                            }
                         }
 
-                        Spacer()
-
-                        Text(displayDate.formatted(date: .numeric, time: .shortened))
-                            .font(.system(.caption, design: .monospaced))
+                        Text(messagePreview(messages.last))
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens this conversation")
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        messageCount
+                        if directBranchCount > 0 { branchControl }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        messageCount
+                        if directBranchCount > 0 { branchControl }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 18)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color.gray.opacity(0.1))
-        )
-        .padding(.leading, CGFloat(min(depth, 4)) * 20)
+        .padding(.leading, CGFloat(min(depth, 3)) * 12)
+        .padding(.vertical, 6)
         .contextMenu {
             Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
         }
+        .accessibilityAction(named: Text("Delete"), onDelete)
     }
 
-    @ViewBuilder
-    private var hierarchyControl: some View {
-        if directBranchCount > 0 {
-            Button(
-                isExpanded ? "Collapse branches" : "Expand branches",
-                systemImage: isExpanded ? "chevron.down" : "chevron.right",
-                action: onToggleExpansion
-            )
-            .labelStyle(.iconOnly)
+    private var messageCount: some View {
+        Text("\(history.messages.count) \(history.messages.count == 1 ? "message" : "messages")")
+            .font(.caption)
             .foregroundStyle(.secondary)
-            .frame(width: 44, height: 44)
-        } else if depth > 0 {
-            Image(systemName: "arrow.turn.down.right")
-                .foregroundStyle(.tertiary)
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
-        } else {
-            Color.clear
-                .frame(width: 44, height: 44)
-                .accessibilityHidden(true)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var branchControl: some View {
+        Button(action: onToggleExpansion) {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.triangle.branch")
+                Text("\(directBranchCount) \(directBranchCount == 1 ? "branch" : "branches")")
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption.weight(.semibold))
+            }
+            .font(.caption)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(.tint)
+        .accessibilityLabel("\(isExpanded ? "Collapse" : "Expand") \(directBranchCount) \(directBranchCount == 1 ? "branch" : "branches")")
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
     }
 
-    private var displayDate: Date {
-        orderedMessages.last?.timestamp ?? history.date
+    private func timestamp(_ date: Date) -> some View {
+        Text(compactDate(date))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .accessibilityLabel(date.formatted(date: .complete, time: .shortened))
     }
 
-    private var lastMessagePreview: Text {
-        guard let last = orderedMessages.last else {
-            return Text("Empty chat")
+    private func compactDate(_ date: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) {
+            return date.formatted(date: .omitted, time: .shortened)
         }
-
-        let prefix = last.isUser ? "You: " : "\(botName): "
-        let previewText = truncatedPreviewText(prefix: prefix, message: last.displayText)
-        return Text("\(Text(prefix).fontWeight(.semibold))\(Text(previewText))")
+        if calendar.isDateInYesterday(date) { return "Yesterday" }
+        if calendar.isDate(date, equalTo: .now, toGranularity: .year) {
+            return date.formatted(.dateTime.month(.abbreviated).day())
+        }
+        return date.formatted(.dateTime.year().month(.abbreviated).day())
     }
 
-    private var orderedMessages: [ChatMessageEntity] {
-        history.messages.sorted { $0.index < $1.index }
+    private func conversationTitle(in messages: [ChatMessageEntity]) -> String {
+        guard let first = messages.first(where: { $0.isUser }) ?? messages.first else {
+            return "Empty conversation"
+        }
+        let title = singleLine(first.displayText)
+        return title.isEmpty ? "Conversation" : title
     }
 
-    private func truncatedPreviewText(prefix: String, message: String) -> String {
-        let maxLength = 80
-        let availableMessageLength = max(0, maxLength - prefix.count)
-        guard message.count > availableMessageLength else { return message }
-        return String(message.prefix(availableMessageLength)) + "…"
+    private func messagePreview(_ message: ChatMessageEntity?) -> String {
+        guard let message else { return "No messages yet" }
+        let text = singleLine(message.displayText)
+        guard !text.isEmpty else { return "No message text" }
+        return "\(message.isUser ? "You" : botName): \(text)"
+    }
+
+    private func singleLine(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 }

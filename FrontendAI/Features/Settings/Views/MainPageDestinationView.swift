@@ -23,8 +23,8 @@ struct MainPageDestinationView: View {
                 }
             case .createCharacter:
                 CreateBotView()
-            case .createPersona:
-                CreatePersonaView()
+            case .personas:
+                PersonasPageView()
             }
         }
     }

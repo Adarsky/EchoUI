@@ -8,10 +8,9 @@ extension ChatView {
             activeGenerationID = nil
             streamingReply?.finalizeThinkingNow()
             streamingReply?.setStreaming(false)
-            if let streamingReply,
-               streamingReply.content.isEmpty,
-               !streamingReply.hasThinkingContent {
-                if !streamingReply.discardEmptyCurrentVariant() {
+            if let streamingReply {
+                _ = streamingReply.discardEmptyCurrentVariant()
+                if streamingReply.isDiscardableEmptyAssistantPlaceholder {
                     messages.removeAll { $0.id == streamingReply.id }
                 }
             }

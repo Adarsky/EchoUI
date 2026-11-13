@@ -25,6 +25,8 @@ struct ChatScreenContent: View {
                         botName: model.botName,
                         availableWidth: messageWidth(in: geometry),
                         actions: anchoredMessageActions,
+                        branch: model.branch,
+                        openParentChat: actions.openParentChat,
                         measuringTarget: responseScrollTarget,
                         onMeasuredTarget: { target, top in
                             scheduleResponseScroll(target, measuredTop: top)
@@ -242,11 +244,17 @@ private struct ChatMessageStack: View {
     let botName: String
     let availableWidth: CGFloat
     let actions: ChatScreenActions.Messages
+    let branch: ChatBranchMarker?
+    let openParentChat: () -> Void
     let measuringTarget: ChatMessageScrollTarget?
     let onMeasuredTarget: (ChatMessageScrollTarget, CGFloat) -> Void
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: ChatScreenLayout.messageSpacing) {
+            if let branch, !rows.contains(where: { $0.message.id == branch.afterMessageID }) {
+                // Older branches have no persisted fork point. Keep their origin accessible.
+                ChatBranchUI(date: branch.date, action: openParentChat)
+            }
             ForEach(rows) { row in
                 MessageRow(
                     msg: row.message,
@@ -265,6 +273,10 @@ private struct ChatMessageStack: View {
                     return geometry.frame(in: .named("chat.message-content")).minY.rounded()
                 } action: { top in
                     if let top { onMeasuredTarget(row.id, top) }
+                }
+
+                if let branch, row.message.id == branch.afterMessageID {
+                    ChatBranchUI(date: branch.date, action: openParentChat)
                 }
             }
         }

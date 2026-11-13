@@ -65,8 +65,25 @@ struct StreamingChatUITestHost: View {
                     HStack {
                         Button("Think") { messages.last?.appendChunk("<think>Checking the details.", to: messages.last?.currentIndex ?? 0) }
                             .accessibilityIdentifier("streaming.think")
-                        Button("Reply") { messages.last?.appendChunk("</think>A formatted **reply** is arriving.", to: messages.last?.currentIndex ?? 0) }
+                        Button("Reply") {
+                            guard let message = messages.last else { return }
+                            let prefix = message.isThinkingInProgress ? "</think>" : ""
+                            message.appendChunk(prefix + "A formatted **reply** is arriving.", to: message.currentIndex)
+                        }
                             .accessibilityIdentifier("streaming.reply")
+                        if ProcessInfo.processInfo.arguments.contains("--typing-indicator-ui-testing") {
+                            Menu("Chunk") {
+                                Button("Whitespace") {
+                                    messages.last?.appendChunk(" \n\t", to: messages.last?.currentIndex ?? 0)
+                                }
+                                .accessibilityIdentifier("streaming.whitespace")
+                                Button("End thinking") {
+                                    messages.last?.appendChunk("</think>", to: messages.last?.currentIndex ?? 0)
+                                }
+                                .accessibilityIdentifier("streaming.end-thinking")
+                            }
+                            .accessibilityIdentifier("streaming.chunk")
+                        }
                         Button("Fail") {
                             messages.last?.setFailure(.classified(message: "Request rejected by the API (HTTP 402)."))
                             stop()
@@ -143,8 +160,14 @@ struct StreamingChatUITestHost: View {
 
     private func stop() {
         streamTask?.cancel()
-        messages.last?.finalizeThinkingNow()
-        messages.last?.setStreaming(false)
+        if let reply = messages.last {
+            reply.finalizeThinkingNow()
+            reply.setStreaming(false)
+            _ = reply.discardEmptyCurrentVariant()
+            if reply.isDiscardableEmptyAssistantPlaceholder {
+                messages.removeAll { $0.id == reply.id }
+            }
+        }
         generating = false
     }
 

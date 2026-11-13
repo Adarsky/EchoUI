@@ -7,6 +7,7 @@ struct ChatScreenModel {
     let composer: Composer
     var completedResponseCount = 0
     var historyID: UUID?
+    var branch: ChatBranchMarker?
 
     struct Composer {
         let isGenerating: Bool
@@ -23,6 +24,7 @@ struct ChatScreenBindings {
 struct ChatScreenActions {
     let messages: Messages
     let composer: Composer
+    var openParentChat: () -> Void = {}
 
     struct Messages {
         let regenerate: (ChatMessageModel) -> Void

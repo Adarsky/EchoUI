@@ -9,6 +9,9 @@ class ChatHistory {
     @Attribute
     var parentHistoryID: UUID?
 
+    var branchedAt: Date?
+    var branchPointMessageID: UUID?
+
     @Attribute
     var messages: [ChatMessageEntity]
     
@@ -30,6 +33,8 @@ class ChatHistory {
     init(
         historyID: UUID = UUID(),
         parentHistoryID: UUID? = nil,
+        branchedAt: Date? = nil,
+        branchPointMessageID: UUID? = nil,
         messages: [ChatMessageEntity],
         date: Date = .now,
         bot: BotModel,
@@ -38,6 +43,8 @@ class ChatHistory {
     ) {
         self.historyID = historyID
         self.parentHistoryID = parentHistoryID
+        self.branchedAt = branchedAt
+        self.branchPointMessageID = branchPointMessageID
         self.messages = messages
         self.date = date
         self.bot = bot
@@ -63,6 +70,15 @@ class ChatHistory {
             .id
             .uuidString
             ?? historyID?.uuidString
+    }
+
+    func retainedBranchPointMessageID(in messageIDs: Set<UUID>) -> UUID? {
+        guard let branchPointMessageID else { return nil }
+        let orderedMessages = messages.sorted { $0.index < $1.index }
+        guard let index = orderedMessages.firstIndex(where: { $0.id == branchPointMessageID }) else {
+            return nil
+        }
+        return orderedMessages[...index].last(where: { messageIDs.contains($0.id) })?.id
     }
 }
 
@@ -143,9 +159,13 @@ enum ChatHistoryPersistence {
             )
         }
 
+        let date = Date.now
         let branch = ChatHistory(
             parentHistoryID: parent.ensureHistoryID(),
+            branchedAt: date,
+            branchPointMessageID: copiedMessages.last?.id,
             messages: copiedMessages,
+            date: date,
             bot: parent.bot,
             personaID: parent.personaID,
             hasPersonaOverride: parent.hasPersonaOverride
@@ -177,6 +197,8 @@ enum ChatHistoryPersistence {
            let allHistories = try? context.fetch(FetchDescriptor<ChatHistory>()) {
             for child in allHistories where child.parentHistoryID == deletedHistoryID {
                 child.parentHistoryID = nil
+                child.branchedAt = nil
+                child.branchPointMessageID = nil
             }
         }
 

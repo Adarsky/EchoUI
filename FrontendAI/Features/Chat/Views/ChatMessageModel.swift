@@ -257,8 +257,16 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         return variants[currentIndex].failure
     }
 
+    var isWaitingForResponse: Bool {
+        !isUser
+            && isStreaming
+            && failure == nil
+            && !isThinkingInProgress
+            && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var hasPersistableVariant: Bool {
-        !variants.isEmpty && !isDiscardableEmptyAssistantPlaceholder
+        variants.contains { isUser || !$0.isEmptyPlaceholder }
     }
 
     var isDiscardableEmptyAssistantPlaceholder: Bool {
@@ -356,8 +364,7 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     func discardEmptyCurrentVariant() -> Bool {
         guard variants.count > 1,
               variants.indices.contains(currentIndex),
-              variants[currentIndex].displayContent.isEmpty,
-              !variants[currentIndex].hasLeadingThink else {
+              variants[currentIndex].isEmptyPlaceholder else {
             return false
         }
 
@@ -418,11 +425,15 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         variants: [String]?,
         currentVariantIndex: Int?
     )? {
-        guard !variants.isEmpty, !isDiscardableEmptyAssistantPlaceholder else { return nil }
+        let retainedIndices = variants.indices.filter { isUser || !variants[$0].isEmptyPlaceholder }
+        guard !retainedIndices.isEmpty else { return nil }
 
-        let persistedIndex = max(0, min(currentIndex, variants.count - 1))
-        let texts = variants.map { variant in
-            ChatStoredVariant(
+        let selectedIndex = max(0, min(currentIndex, variants.count - 1))
+        let persistedIndex = retainedIndices.firstIndex(of: selectedIndex)
+            ?? retainedIndices.count - 1
+        let texts = retainedIndices.map { index in
+            let variant = variants[index]
+            return ChatStoredVariant(
                 content: variant.displayContent,
                 failure: variant.failure
             )

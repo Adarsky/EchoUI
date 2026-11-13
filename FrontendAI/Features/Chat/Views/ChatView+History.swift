@@ -111,6 +111,25 @@ extension ChatView {
         }
 
         @MainActor
+        func openParentChat() {
+            guard !isGenerating, let parentHistoryID = currentHistory?.parentHistoryID else { return }
+            do {
+                let descriptor = FetchDescriptor<ChatHistory>(
+                    predicate: #Predicate { $0.historyID == parentHistoryID && $0.botID == botID }
+                )
+                guard let parent = try modelContext.fetch(descriptor).first else {
+                    notification = .error("Original chat unavailable", message: "It may have been deleted.")
+                    return
+                }
+                guard saveChatHistory() else { return }
+                loadSelectedHistory(parent)
+                notification = nil
+            } catch {
+                notification = .error("Couldn’t open original chat", message: "Please try again.")
+            }
+        }
+
+        @MainActor
         func loadSelectedHistory(_ history: ChatHistory) {
             resetInitialMessagePositioning()
             currentHistory = history

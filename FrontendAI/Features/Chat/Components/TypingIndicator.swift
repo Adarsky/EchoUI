@@ -1,19 +1,33 @@
 import SwiftUI
 
 struct TypingIndicator: View {
-    @State private var scale: CGFloat = 0.5
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        Circle()
-            .fill(Color.gray.opacity(0.6))
-            .frame(width: 12, height: 12)
-            .scaleEffect(scale)
-            .opacity(Double(scale))
-            .animation(
-                .easeInOut(duration: 0.6)
-                    .repeatForever(autoreverses: true),
-                value: scale
-            )
-            .onAppear { scale = 1.0 }
+        ZStack {
+            if !reduceMotion && scenePhase == .active {
+                // SwiftUI owns the loop's lifetime; no retained launch state can prevent a restart.
+                PhaseAnimator([0.5, 1.0]) { phase in
+                    Circle()
+                        .fill(.gray.opacity(0.6))
+                        .scaleEffect(phase)
+                        .opacity(phase)
+                } animation: { _ in
+                    .easeInOut(duration: 0.6)
+                }
+            } else {
+                Circle()
+                    .fill(.gray.opacity(0.6))
+            }
+        }
+        .frame(width: 12, height: 12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Generating response")
     }
+}
+
+#Preview("Pulsing") {
+    TypingIndicator()
+        .padding()
 }

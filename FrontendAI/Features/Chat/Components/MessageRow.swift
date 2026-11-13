@@ -55,9 +55,8 @@ struct MessageRow: View {
                         .transition(panelTransition)
                 }
 
-                if shouldShowTypingIndicator {
+                if msg.isWaitingForResponse {
                     TypingIndicator()
-                        .accessibilityLabel("Generating response")
                         .accessibilityIdentifier("chat.typing")
                         .padding(12)
                         .background(bubbleFillColor(for: false))
@@ -174,14 +173,6 @@ struct MessageRow: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityHint(msg.isUser ? "User's message" : "Bot's message")
-    }
-
-    private var shouldShowTypingIndicator: Bool {
-        !msg.isUser
-            && msg.isStreaming
-            && !msg.isThinkingInProgress
-            && msg.content.isEmpty
-            && msg.failure == nil
     }
 
     private var panelTransition: AnyTransition {
