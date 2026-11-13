@@ -14,19 +14,19 @@ final class ChatScrollRegressionUITests: XCTestCase {
         XCTAssertLessThan(input.frame.height, 40, "Clearing a draft must release its multiline editor height")
         XCTAssertLessThan(composer.frame.height, 50, "The whole input bar must collapse, not just its text field")
         XCTAssertLessThan(composer.frame.height, expandedHeight)
-        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "Sending keeps the keyboard available for the next draft")
         XCTAssertTrue(app.buttons["Stop generating"].isHittable)
         let indicator = app.descendants(matching: .any).matching(identifier: "chat.typing").firstMatch
         XCTAssertTrue(indicator.isHittable)
         XCTAssertLessThan(composer.frame.minY - indicator.frame.maxY, 40,
-                          "Keyboard dismissal must not leave its old empty space above the composer")
+                          "Clearing a multiline draft must not leave empty space above the composer")
         attach(app, "Composer collapsed after multiline send")
     }
 
     @MainActor
     func testSendWhileReadingHistoryKeepsTheReadingPosition() {
         let app = launch(["--chat-tall-reply"])
-        let scroll = app.scrollViews.firstMatch
+        let scroll = app.scrollViews["chat.messages"]
         scroll.swipeDown()
         scroll.swipeDown()
         let scrollButton = app.buttons["chat.scroll-to-bottom"]
@@ -76,7 +76,7 @@ final class ChatScrollRegressionUITests: XCTestCase {
         app.buttons["Previous response"].tap()
         XCTAssertTrue(app.staticTexts["Long response begins here"].isHittable, "A longer alternative should open at its beginning")
         attach(app, "Long alternative opens at its beginning")
-        app.scrollViews.firstMatch.swipeUp()
+        app.scrollViews["chat.messages"].swipeUp()
         XCTAssertFalse(app.staticTexts["Long response begins here"].isHittable,
                        "The selected response anchor must release when the reader scrolls")
         app.buttons["chat.scroll-to-bottom"].tap()
@@ -111,7 +111,7 @@ final class ChatScrollRegressionUITests: XCTestCase {
 
     @MainActor
     private func assertMessageAlignment(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let scroll = app.scrollViews.firstMatch
+        let scroll = app.scrollViews["chat.messages"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 5), file: file, line: line)
         let viewport = scroll.frame
         let visibleText = scroll.staticTexts.allElementsBoundByIndex.filter { $0.isHittable }

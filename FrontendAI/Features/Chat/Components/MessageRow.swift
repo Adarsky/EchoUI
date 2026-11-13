@@ -68,17 +68,8 @@ struct MessageRow: View {
                         .clipShape(RoundedRectangle(cornerRadius: bubbleCornerRadius(for: false), style: .continuous))
                         .frame(maxWidth: maxBubbleWidth(for: false), alignment: .leading)
                 } else if !msg.content.isEmpty || msg.isUser {
-                    messageText
+                    ChatMessageBubble(message: msg)
                         .id(msg.currentIndex)
-                        .padding(12)
-                        .background(
-                            bubbleBackground(for: msg.isUser)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: bubbleCornerRadius(for: msg.isUser), style: .continuous)
-                                .stroke(bubbleStrokeColor(for: msg.isUser), lineWidth: 1)
-                        )
-                        .foregroundStyle(bubbleTextColor(for: msg.isUser))
                         .modifier(ChatMessageSendEffect(message: msg))
                         .frame(maxWidth: maxBubbleWidth(for: msg.isUser), alignment: msg.isUser ? .trailing : .leading)
                         .contextMenu {
@@ -226,15 +217,6 @@ struct MessageRow: View {
         showDeleteConfirm = true
     }
 
-    @ViewBuilder
-    private var messageText: some View {
-        ChatMarkdownView(
-            blocks: msg.markdownBlocks,
-            fadesStreamingText: msg.isStreaming && chatAppearance.messageTextFadeInEnabled,
-            textColor: bubbleTextColor(for: msg.isUser)
-        )
-    }
-
     private var userConfiguredColor: Color {
         ChatAppearanceColor.makeColor(
             red: chatAppearance.userBubbleRed,
@@ -251,19 +233,6 @@ struct MessageRow: View {
             blue: chatAppearance.botBubbleBlue,
             opacity: chatAppearance.botBubbleOpacity
         )
-    }
-
-    @ViewBuilder
-    private func bubbleBackground(for isUser: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: bubbleCornerRadius(for: isUser), style: .continuous)
-        shape.fill(bubbleFillColor(for: isUser))
-        if !isBubbleTransparent(for: isUser) {
-            ChatMaterialBackground(material: chatAppearance.messageMaterial, shape: shape)
-        }
-    }
-
-    private func isBubbleTransparent(for isUser: Bool) -> Bool {
-        isUser ? chatAppearance.userBubbleTransparent : chatAppearance.botBubbleTransparent
     }
 
     private func bubbleFillColor(for isUser: Bool) -> Color {
@@ -283,12 +252,6 @@ struct MessageRow: View {
                 ? chatAppearance.clampedUserMessageBubbleCornerRadius
                 : chatAppearance.clampedBotMessageBubbleCornerRadius
         )
-    }
-
-    private func bubbleTextColor(for isUser: Bool) -> Color {
-        let isTransparent = isUser ? chatAppearance.userBubbleTransparent : chatAppearance.botBubbleTransparent
-        if isTransparent { return .primary }
-        return isUser ? .white : .primary
     }
 
     private func maxBubbleWidth(for isUser: Bool) -> CGFloat {

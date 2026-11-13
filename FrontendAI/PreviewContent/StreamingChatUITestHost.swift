@@ -10,6 +10,8 @@ struct StreamingChatUITestHost: View {
     @State private var generating = false
     @State private var streamTask: Task<Void, Never>?
     @State private var completedResponseCount = 0
+    @State private var showsSendDetails = false
+    @Environment(\.dynamicTypeSize) private var systemDynamicTypeSize
 
     private var usesManualSteps: Bool {
         ProcessInfo.processInfo.arguments.contains("--chat-controls-ui-testing")
@@ -56,6 +58,8 @@ struct StreamingChatUITestHost: View {
                     composer: .init(send: send, stop: stop)
                 )
             )
+            .environment(\.chatSendAnimationEnabled, !ProcessInfo.processInfo.arguments.contains("--chat-disable-send-animation"))
+            .dynamicTypeSize(ProcessInfo.processInfo.arguments.contains("--chat-accessibility-text") ? .accessibility3 : systemDynamicTypeSize)
             .safeAreaInset(edge: .top) {
                 if usesManualSteps {
                     HStack {
@@ -81,6 +85,11 @@ struct StreamingChatUITestHost: View {
                 Button("Send sample", action: send).disabled(generating)
                     .accessibilityIdentifier("streaming.send")
             }
+            .navigationDestination(isPresented: $showsSendDetails) {
+                Text("The chat remains available after leaving during a send.")
+                    .navigationTitle("Send details")
+                    .navigationBarTitleDisplayMode(.inline)
+            }
         }
         .task {
             if ProcessInfo.processInfo.arguments.contains("--autoplay-streaming") {
@@ -94,12 +103,19 @@ struct StreamingChatUITestHost: View {
 
     private func send() {
         guard !generating, !inputText.isEmpty else { return }
+        guard !ProcessInfo.processInfo.arguments.contains("--chat-reject-send") else { return }
         messages.append(ChatMessageModel(content: inputText, isUser: true, animatesSend: true))
         inputText = ""
         let reply = ChatMessageModel(content: "", isUser: false)
         reply.setStreaming(true)
         messages.append(reply)
         generating = true
+        if ProcessInfo.processInfo.arguments.contains("--chat-navigate-during-send") {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(80))
+                showsSendDetails = true
+            }
+        }
         guard !usesManualSteps else { return }
         streamTask = Task { @MainActor in
             do { try await Task.sleep(for: .milliseconds(450)) } catch { return }

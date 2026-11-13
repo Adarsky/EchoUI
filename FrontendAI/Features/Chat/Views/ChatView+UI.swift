@@ -21,7 +21,8 @@ extension ChatView {
                 sendButtonStyle: currentInputBarSendButtonStyle,
                 placeholder: "Message \(bot.name)"
             ),
-            completedResponseCount: completedResponseCount
+            completedResponseCount: completedResponseCount,
+            historyID: currentHistory?.historyID
         )
     }
 

@@ -6,6 +6,7 @@ struct ChatScreenModel {
     let appearance: ChatAppearanceSnapshot
     let composer: Composer
     var completedResponseCount = 0
+    var historyID: UUID?
 
     struct Composer {
         let isGenerating: Bool

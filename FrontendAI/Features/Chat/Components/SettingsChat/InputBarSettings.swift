@@ -31,7 +31,7 @@ struct InputBarSettings: View {
                     isThinking: false,
                     sendButtonStyle: selectedSendButtonStyle.wrappedValue,
                     placeholder: "Message Assistant",
-                    onSend: { },
+                    onSend: { _ in },
                     onStop: { }
                 )
                 .padding(.vertical, 8)

@@ -1,25 +1,21 @@
 import SwiftUI
 
-/// A small lift and fade, independent of the scroll view's moving coordinates.
+/// The row always keeps its final layout; only a separate, clipped overlay moves.
 struct ChatMessageSendEffect: ViewModifier {
     let message: ChatMessageModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var progress: CGFloat
-
-    init(message: ChatMessageModel) {
-        self.message = message
-        _progress = State(initialValue: message.sendAnimationPending ? 0 : 1)
-    }
+    @Environment(\.chatSendAnimation) private var coordinator
 
     func body(content: Content) -> some View {
         content
-            .offset(y: reduceMotion ? 0 : 18 * (1 - progress))
-            .opacity(progress)
-            .onAppear {
-                guard message.consumeSendAnimation() else { progress = 1; return }
-                withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.32)) {
-                    progress = 1
+            .background {
+                if coordinator?.needsGeometry(for: message) == true {
+                    ChatSendGeometryReader { geometry in coordinator?.measure(message, at: geometry) }
                 }
+            }
+            .opacity(coordinator?.hides(message) == true ? 0 : 1)
+            .animation(nil, value: coordinator?.hides(message) == true)
+            .onAppear {
+                if coordinator == nil { _ = message.consumeSendAnimation() }
             }
     }
 }

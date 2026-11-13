@@ -8,15 +8,17 @@ struct ChatInputBar: View {
     let sendButtonStyle: ChatInputBarSendButtonStyle
     let placeholder: String
 
-    let onSend: () -> Void
+    let onSend: (ChatSendSource?) -> Void
     let onStop: () -> Void
     let onMeasuredHeightChange: (CGFloat) -> Void
+    var hidesDepartingText = false
 
     @FocusState private var isInputFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var inputFieldWidth: CGFloat = 0
     @State private var isExpandedEditorPresented = false
     @State private var showsExpandButton = false
+    @State private var sendGeometry: ChatSendGeometry?
 
     private let inputLineLimit = 5
     private let minimumInputHeight: CGFloat = 44
@@ -34,9 +36,10 @@ struct ChatInputBar: View {
         isThinking: Bool,
         sendButtonStyle: ChatInputBarSendButtonStyle,
         placeholder: String,
-        onSend: @escaping () -> Void,
+        onSend: @escaping (ChatSendSource?) -> Void,
         onStop: @escaping () -> Void,
-        onMeasuredHeightChange: @escaping (CGFloat) -> Void = { _ in }
+        onMeasuredHeightChange: @escaping (CGFloat) -> Void = { _ in },
+        hidesDepartingText: Bool = false
     ) {
         self._inputText = inputText
         self.isGenerating = isGenerating
@@ -46,6 +49,7 @@ struct ChatInputBar: View {
         self.onSend = onSend
         self.onStop = onStop
         self.onMeasuredHeightChange = onMeasuredHeightChange
+        self.hidesDepartingText = hidesDepartingText
     }
 
     private enum ButtonVisualState: Equatable {
@@ -109,6 +113,10 @@ struct ChatInputBar: View {
                 placeholder: placeholder
             )
         }
+        .onDisappear {
+            // Sending keeps focus; leaving the screen releases it.
+            isInputFocused = false
+        }
     }
 
     private var inputBarMaxWidth: CGFloat {
@@ -153,6 +161,7 @@ struct ChatInputBar: View {
                 .padding(.trailing, inputTrailingPadding)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .focused($isInputFocused)
+                .opacity(hidesDepartingText && inputText.isEmpty ? 0 : 1)
         }
         .glassEffect(.regular.interactive(), in: inputFieldShape)
         .overlay(alignment: .bottomTrailing) {
@@ -167,6 +176,9 @@ struct ChatInputBar: View {
                 .opacity(showsExpandButton ? 1 : 0)
                 .allowsHitTesting(showsExpandButton)
                 .accessibilityHidden(!showsExpandButton)
+        }
+        .background {
+            ChatSendGeometryReader { sendGeometry = $0 }
         }
         .background {
             GeometryReader { proxy in
@@ -246,8 +258,15 @@ struct ChatInputBar: View {
         }
 
         guard !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        onSend()
-        if inputText.isEmpty { isInputFocused = false }
+        // A scrolled editor can show a different text slice from the static source layout.
+        let geometry = measuredInputMetrics(for: inputFieldWidth).lineCount <= inputLineLimit ? sendGeometry : nil
+        let source = geometry.map {
+            ChatSendSource(text: inputText, geometry: $0,
+                           textLeadingInset: inputLeadingPadding, textTrailingInset: inputTrailingPadding,
+                           textVerticalInset: inputVerticalPadding)
+        }
+        // Keep the editor and keyboard in place while the text becomes a message.
+        onSend(source)
     }
 
     private func presentExpandedEditor() {
@@ -271,7 +290,8 @@ struct ChatInputBar: View {
         guard inputWidth > 0 else { return (minimumInputHeight, 1) }
 
         let textWidth = max(1, inputWidth - inputLeadingPadding - inputTrailingPadding)
-        let font = UIFont.preferredFont(forTextStyle: .body)
+        let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith:
+            UITraitCollection(preferredContentSizeCategory: dynamicTypeSize.uiContentSizeCategory))
         let textHeight = (inputSizingText as NSString).boundingRect(
             with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
@@ -316,7 +336,7 @@ private struct ChatInputBarPreviewHost: View {
             isThinking: isThinking,
             sendButtonStyle: ChatInputBarSendButtonStyle.defaultValue,
             placeholder: "Message Assistant",
-            onSend: { },
+            onSend: { _ in },
             onStop: {
                 isGenerating = false
                 isThinking = false
