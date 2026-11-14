@@ -27,6 +27,7 @@ struct ChatScreenContent: View {
                         actions: anchoredMessageActions,
                         branch: model.branch,
                         openParentChat: actions.openParentChat,
+                        sendAnimation: sendAnimation,
                         measuringTarget: responseScrollTarget,
                         onMeasuredTarget: { target, top in
                             scheduleResponseScroll(target, measuredTop: top)
@@ -38,7 +39,12 @@ struct ChatScreenContent: View {
                     .padding(.horizontal, ChatScreenLayout.horizontalInset)
                     .padding(.top, topContentPadding(in: geometry))
                     .padding(.bottom, ChatScreenLayout.bottomContentPadding)
-                    .coordinateSpace(name: "chat.message-content")
+                    .coordinateSpace(name: ChatSendHistoryEffect.contentSpace)
+                    .onGeometryChange(for: CGFloat.self) { geometry in
+                        geometry.frame(in: .named(ChatSendHistoryEffect.viewportSpace)).minY
+                    } action: { top in
+                        sendAnimation.recordHistoryTop(top)
+                    }
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
                         refreshScrollAfterLayout()
                     }
@@ -77,9 +83,8 @@ struct ChatScreenContent: View {
                 }
                 .onChange(of: model.historyID) { oldID, _ in
                     // Persisting the first send creates a history ID in this same screen.
-                    if oldID != nil || !model.messages.contains(where: sendAnimation.hides) {
-                        sendAnimation.cancel()
-                    }
+                    guard oldID != nil || !model.messages.contains(where: sendAnimation.hides) else { return }
+                    sendAnimation.cancel()
                     responseScrollTarget = nil
                     autoScrollState.resumeFollowing()
                     scrollPosition = ScrollPosition(idType: ChatMessageScrollTarget.self, edge: .bottom)
@@ -102,6 +107,7 @@ struct ChatScreenContent: View {
                     hidesDepartingText: sendAnimation.hidesComposerText
                 )
             }
+            .coordinateSpace(name: ChatSendHistoryEffect.viewportSpace)
         }
         .background { ChatSendGeometryReader(onChange: sendAnimation.updateViewport) }
         .overlay {
@@ -246,17 +252,21 @@ private struct ChatMessageStack: View {
     let actions: ChatScreenActions.Messages
     let branch: ChatBranchMarker?
     let openParentChat: () -> Void
+    let sendAnimation: ChatSendAnimationCoordinator
     let measuringTarget: ChatMessageScrollTarget?
     let onMeasuredTarget: (ChatMessageScrollTarget, CGFloat) -> Void
 
     var body: some View {
+        let historyStartY = sendAnimation.historyStartY
         LazyVStack(alignment: .leading, spacing: ChatScreenLayout.messageSpacing) {
             if let branch, !rows.contains(where: { $0.message.id == branch.afterMessageID }) {
                 // Older branches have no persisted fork point. Keep their origin accessible.
                 ChatBranchUI(date: branch.date, action: openParentChat)
+                    .modifier(ChatSendHistoryEffect(startY: historyStartY))
             }
             ForEach(rows) { row in
                 let rowID = row.id
+                let isNew = sendAnimation.isNewHistoryRow(row.message.id)
                 MessageRow(
                     msg: row.message,
                     availableWidth: availableWidth,
@@ -268,16 +278,21 @@ private struct ChatMessageStack: View {
                     onBranch: actions.branch
                 )
                 .id(row.id)
+                // The outgoing bubble needs its final coordinates, and the new
+                // typing indicator fades in at its final position as history moves.
+                .modifier(ChatSendHistoryEffect(startY: isNew ? nil : historyStartY))
+                .opacity(isNew && !row.message.isUser ? 0 : 1)
                 .onGeometryChange(for: CGFloat?.self) { geometry in
                     // Measure only the replacement; ignore subpixel layout noise.
                     guard measuringTarget == rowID, geometry.size.height > 0 else { return nil }
-                    return geometry.frame(in: .named("chat.message-content")).minY.rounded()
+                    return geometry.frame(in: .named(ChatSendHistoryEffect.contentSpace)).minY.rounded()
                 } action: { top in
                     if let top { onMeasuredTarget(row.id, top) }
                 }
 
                 if let branch, row.message.id == branch.afterMessageID {
                     ChatBranchUI(date: branch.date, action: openParentChat)
+                        .modifier(ChatSendHistoryEffect(startY: historyStartY))
                 }
             }
         }

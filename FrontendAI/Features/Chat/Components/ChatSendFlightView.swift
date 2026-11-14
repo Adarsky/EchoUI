@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatSendFlightView: View {
     let flight: ChatSendFlight
     let viewport: ChatSendGeometry
+    let releaseHistory: (UUID) -> Void
     let releaseComposer: (UUID) -> Void
     let completion: (UUID) -> Void
     @Environment(\.chatAppearance) private var appearance
@@ -50,6 +51,7 @@ struct ChatSendFlightView: View {
             guard !Task.isCancelled else { return }
             withAnimation(ChatSendAnimationCoordinator.animation, completionCriteria: .removed) {
                 progress = 1
+                releaseHistory(flight.id)
             } completion: {
                 completion(flight.id)
             }

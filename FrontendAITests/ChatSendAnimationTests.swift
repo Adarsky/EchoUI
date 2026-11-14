@@ -122,6 +122,33 @@ struct ChatSendAnimationTests {
     }
 
     @Test
+    func historyKeepsItsPreSendPositionUntilTheMatchingFlightStarts() throws {
+        let coordinator = preparedCoordinator()
+        let existingID = UUID()
+        let newMessage = sentMessage()
+        coordinator.recordHistoryTop(-240)
+        coordinator.prepare(source: source(), existingMessageIDs: [existingID], enabled: true)
+        coordinator.recordHistoryTop(-344)
+        coordinator.measure(newMessage, at: destination())
+        let flightID = try #require(coordinator.flight?.id)
+        #expect(coordinator.historyStartY == -240)
+        #expect(!coordinator.isNewHistoryRow(existingID))
+        #expect(coordinator.isNewHistoryRow(newMessage.id))
+
+        coordinator.releaseHistory(UUID())
+        #expect(coordinator.historyStartY == -240)
+        coordinator.releaseHistory(flightID)
+        #expect(coordinator.historyStartY == nil)
+        #expect(!coordinator.isNewHistoryRow(newMessage.id))
+        #expect(coordinator.flight?.id == flightID)
+
+        coordinator.prepare(source: source(), existingMessageIDs: [], enabled: true)
+        #expect(coordinator.historyStartY == -344)
+        coordinator.cancel()
+        #expect(coordinator.historyStartY == nil)
+    }
+
+    @Test
     func invalidOrOffscreenDestinationsReleaseTheRow() {
         for frame in [
             CGRect(x: 180, y: 610, width: 0, height: 44),

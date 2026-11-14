@@ -7,6 +7,8 @@ final class ChatSendAnimationCoordinator {
     private(set) var viewport: ChatSendGeometry?
     private(set) var source: ChatSendSource?
     private(set) var hidesComposerText = false
+    private(set) var historyStartY: CGFloat?
+    @ObservationIgnored private var historyTop: CGFloat?
     private var existingMessageIDs: Set<UUID> = []
     private var requestID: UUID?
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
@@ -33,6 +35,7 @@ final class ChatSendAnimationCoordinator {
               source.geometry.isValid, source.geometry.windowID == viewport.windowID,
               viewport.frame.intersects(source.geometry.frame) else { return }
         self.source = source
+        historyStartY = historyTop
         hidesComposerText = true
         self.existingMessageIDs = existingMessageIDs
         let id = UUID()
@@ -42,6 +45,19 @@ final class ChatSendAnimationCoordinator {
             do { try await Task.sleep(for: .milliseconds(700)) } catch { return }
             self?.finish(id)
         }
+    }
+
+    func recordHistoryTop(_ top: CGFloat) {
+        historyTop = top.isFinite ? top : nil
+    }
+
+    func releaseHistory(_ id: UUID) {
+        guard requestID == id else { return }
+        historyStartY = nil
+    }
+
+    func isNewHistoryRow(_ id: UUID) -> Bool {
+        historyStartY != nil && !existingMessageIDs.contains(id)
     }
 
     func hides(_ message: ChatMessageModel) -> Bool {
@@ -95,6 +111,7 @@ final class ChatSendAnimationCoordinator {
         flightDeadline = nil
         requestID = nil
         source = nil
+        historyStartY = nil
         hidesComposerText = false
         flight = nil
         existingMessageIDs = []

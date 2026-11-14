@@ -8,6 +8,7 @@ struct ChatSendAnimationOverlay: View {
             if let viewport = coordinator.viewport {
                 if let flight = coordinator.flight {
                     ChatSendFlightView(flight: flight, viewport: viewport,
+                                      releaseHistory: coordinator.releaseHistory,
                                       releaseComposer: coordinator.releaseComposer, completion: coordinator.finish)
                         .id(flight.id)
                 } else if let source = coordinator.source {

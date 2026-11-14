@@ -56,6 +56,28 @@ final class ChatScrollRegressionUITests: XCTestCase {
     }
 
     @MainActor
+    func testSendAtBottomKeepsThePreviousReplyAndNewMessageVisible() {
+        let app = launch(["--chat-long-history"])
+        app.descendants(matching: .any).matching(identifier: "chat.input").firstMatch.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let scroll = app.scrollViews["chat.messages"]
+        let previousReply = scroll.staticTexts.containing(
+            NSPredicate(format: "label BEGINSWITH %@", "History message 24.")
+        ).firstMatch
+        XCTAssertTrue(previousReply.isHittable)
+        let previousY = previousReply.frame.minY
+
+        app.buttons["Send message"].tap()
+        let sentMessage = scroll.staticTexts["Show me streaming Markdown."]
+        XCTAssertTrue(sentMessage.isHittable)
+        XCTAssertTrue(previousReply.isHittable)
+        XCTAssertLessThan(previousReply.frame.minY, previousY)
+        XCTAssertLessThan(previousReply.frame.maxY, sentMessage.frame.minY)
+        XCTAssertFalse(app.buttons["chat.scroll-to-bottom"].exists)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+    }
+
+    @MainActor
     func testRegeneratingTallReplyKeepsNewReplyVisible() {
         let app = launch(["--chat-tall-reply"])
         app.buttons["Regenerate response"].tap()
