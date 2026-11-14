@@ -9,25 +9,33 @@ struct FrontendAIApp: App {
 
     @StateObject private var apiManager = APIManager()
     @State private var personaManager = PersonaManager()
-    @State private var storeBootstrap = StoreBootstrap.bootstrap()
+    @State private var storeBootstrap: StoreBootstrapResult = .loading
+    @State private var isBootstrapping = false
 
     var body: some Scene {
         WindowGroup {
-            switch storeBootstrap {
-            case let .ready(container, recoveryNotice):
-                FrontendAIAppRoot(
-                    modelContainer: container,
-                    recoveryNotice: recoveryNotice,
-                    personaManager: personaManager
-                )
-                .environmentObject(apiManager)
-                .environment(personaManager)
-            case let .failed(failure):
-                StoreStartupFailureView(failure: failure)
-            case .protectedDataUnavailable:
-                LoadScreen()
-                    .onAppear(perform: retryStoreBootstrapIfProtectedDataIsAvailable)
-                    .retryingWhenProtectedDataBecomesAvailable(retryStoreBootstrap)
+            Group {
+                switch storeBootstrap {
+                case .loading:
+                    LoadScreen()
+                case let .ready(container, recoveryNotice):
+                    FrontendAIAppRoot(
+                        modelContainer: container,
+                        recoveryNotice: recoveryNotice,
+                        personaManager: personaManager
+                    )
+                    .environmentObject(apiManager)
+                    .environment(personaManager)
+                case let .failed(failure):
+                    StoreStartupFailureView(failure: failure)
+                case .protectedDataUnavailable:
+                    LoadScreen()
+                        .onAppear(perform: retryStoreBootstrapIfProtectedDataIsAvailable)
+                        .retryingWhenProtectedDataBecomesAvailable(retryStoreBootstrap)
+                }
+            }
+            .task {
+                if case .loading = storeBootstrap { retryStoreBootstrap() }
             }
         }
     }
@@ -38,7 +46,19 @@ struct FrontendAIApp: App {
     }
 
     private func retryStoreBootstrap() {
-        storeBootstrap = StoreBootstrap.bootstrap()
+        guard !isBootstrapping else { return }
+        guard StoreBootstrap.isProtectedDataAvailable else {
+            storeBootstrap = .protectedDataUnavailable
+            return
+        }
+        isBootstrapping = true
+        storeBootstrap = .loading
+        Task {
+            let result = await StoreBootstrapWorker.shared.bootstrap()
+            // The device may have locked while file access or migration was in progress.
+            storeBootstrap = StoreBootstrap.isProtectedDataAvailable ? result : .protectedDataUnavailable
+            isBootstrapping = false
+        }
     }
 }
 
@@ -111,16 +131,22 @@ private struct FrontendAIAppRoot: View {
     }
 }
 
+@MainActor
 private enum StoreBootstrap {
-    static func bootstrap() -> StoreBootstrapResult {
-        let schema = Schema([
-            BotModel.self,
-            APIServer.self,
-            ChatHistory.self,
-            ChatFolder.self,
-            ChatMessageEntity.self,
-            PersonaModel.self
-        ])
+    static var isProtectedDataAvailable: Bool {
+        #if os(iOS)
+        UIApplication.shared.isProtectedDataAvailable
+        #else
+        true
+        #endif
+    }
+}
+
+private actor StoreBootstrapWorker {
+    static let shared = StoreBootstrapWorker()
+
+    func bootstrap() -> StoreBootstrapResult {
+        let schema = StoreSchema.make()
 
         let modelConfiguration = ModelConfiguration(
             "FrontendAI",
@@ -128,10 +154,6 @@ private enum StoreBootstrap {
             isStoredInMemoryOnly: false
         )
         let storeURL = modelConfiguration.url
-
-        guard isProtectedDataAvailable else {
-            return .protectedDataUnavailable
-        }
 
         let restoreNotice: StoreRecoveryNotice?
         do {
@@ -162,22 +184,16 @@ private enum StoreBootstrap {
         }
     }
 
-    static var isProtectedDataAvailable: Bool {
-        #if os(iOS)
-        UIApplication.shared.isProtectedDataAvailable
-        #else
-        true
-        #endif
-    }
 }
 
-private enum StoreBootstrapResult {
+private enum StoreBootstrapResult: Sendable {
+    case loading
     case ready(ModelContainer, recoveryNotice: StoreRecoveryNotice?)
     case failed(StoreStartupFailure)
     case protectedDataUnavailable
 }
 
-struct StoreRecoveryNotice: Identifiable {
+struct StoreRecoveryNotice: Identifiable, Sendable {
     let id = UUID()
     let backupDirectory: URL
     let originalErrorDescription: String
@@ -192,7 +208,7 @@ struct StoreRecoveryNotice: Identifiable {
     }
 }
 
-struct StoreStartupFailure {
+struct StoreStartupFailure: Sendable {
     let title: String
     let message: String
 }
@@ -224,10 +240,26 @@ enum StoreBackupManager {
         )
         try StoreFileProtectionManager.protectDirectory(backupDirectory, excludeFromDeviceBackup: true)
 
-        for sourceURL in storeFileURLs(for: storeURL) where fileManager.fileExists(atPath: sourceURL.path) {
-            let destinationURL = backupDirectory.appendingPathComponent(sourceURL.lastPathComponent)
-            try fileManager.moveItem(at: sourceURL, to: destinationURL)
-            try StoreFileProtectionManager.protectItem(destinationURL)
+        let originals = storeFileURLs(for: storeURL).filter { fileManager.fileExists(atPath: $0.path) }
+        // Complete the backup before removing any original file. If the process dies
+        // midway through removal, one directory still contains the complete old store.
+        do {
+            for sourceURL in originals {
+                let destinationURL = backupDirectory.appendingPathComponent(sourceURL.lastPathComponent)
+                try fileManager.copyItem(at: sourceURL, to: destinationURL)
+                try StoreFileProtectionManager.protectItem(destinationURL)
+            }
+        } catch {
+            try? fileManager.removeItem(at: backupDirectory)
+            throw error
+        }
+        do {
+            for sourceURL in originals { try fileManager.removeItem(at: sourceURL) }
+        } catch {
+            for sourceURL in originals where !fileManager.fileExists(atPath: sourceURL.path) {
+                try fileManager.copyItem(at: backupDirectory.appendingPathComponent(sourceURL.lastPathComponent), to: sourceURL)
+            }
+            throw error
         }
 
         return backupDirectory
@@ -246,14 +278,7 @@ enum StoreRecoveryManager {
     private static let pendingRestoreBackupNameKey = "pendingStoreBackupRestoreName"
 
     static func defaultStoreURL() -> URL {
-        let schema = Schema([
-            BotModel.self,
-            APIServer.self,
-            ChatHistory.self,
-            ChatFolder.self,
-            ChatMessageEntity.self,
-            PersonaModel.self
-        ])
+        let schema = StoreSchema.make()
         return ModelConfiguration(
             "FrontendAI",
             schema: schema,
@@ -291,36 +316,49 @@ enum StoreRecoveryManager {
         )
     }
 
-    static func scheduleRestore(_ backup: StoreBackupSnapshot) {
-        UserDefaults.standard.set(backup.url.lastPathComponent, forKey: pendingRestoreBackupNameKey)
+    static func scheduleRestore(_ backup: StoreBackupSnapshot, defaults: UserDefaults = .standard) {
+        defaults.set(backup.url.lastPathComponent, forKey: pendingRestoreBackupNameKey)
     }
 
     @discardableResult
-    static func performPendingRestoreIfNeeded(storeURL: URL) throws -> StoreRecoveryNotice? {
-        guard let backupName = UserDefaults.standard.string(forKey: pendingRestoreBackupNameKey) else {
+    static func performPendingRestoreIfNeeded(storeURL: URL, defaults: UserDefaults = .standard) throws -> StoreRecoveryNotice? {
+        guard let backupName = defaults.string(forKey: pendingRestoreBackupNameKey) else {
             return nil
         }
 
+        defer { defaults.removeObject(forKey: pendingRestoreBackupNameKey) }
+        guard backupName == URL(fileURLWithPath: backupName).lastPathComponent,
+              backupName != ".", backupName != ".." else {
+            throw StoreRecoveryError.backupNotFound(backupName)
+        }
         let fileManager = FileManager.default
         let backupsRootURL = StoreBackupManager.backupsRootURL(for: storeURL)
         let backupURL = backupsRootURL.appendingPathComponent(backupName, isDirectory: true)
         guard fileManager.fileExists(atPath: backupURL.path) else {
-            UserDefaults.standard.removeObject(forKey: pendingRestoreBackupNameKey)
             throw StoreRecoveryError.backupNotFound(backupName)
         }
 
+        let validatedStore = try StoreBackupValidation.preparedCopy(
+            of: backupURL.appendingPathComponent(storeURL.lastPathComponent)
+        )
+        defer { try? fileManager.removeItem(at: validatedStore.deletingLastPathComponent()) }
         let currentBackupURL = try StoreBackupManager.backupStoreFiles(at: storeURL)
-        for storeFileURL in StoreBackupManager.storeFileURLs(for: storeURL) {
-            let sourceURL = backupURL.appendingPathComponent(storeFileURL.lastPathComponent)
-            guard fileManager.fileExists(atPath: sourceURL.path) else {
-                continue
+        do {
+            try fileManager.copyItem(at: validatedStore, to: storeURL)
+            try StoreFileProtectionManager.protectItem(storeURL)
+        } catch {
+            // No SwiftData container is open here. Restore the original store and sidecars
+            // together if installing the already-validated replacement fails.
+            for file in StoreBackupManager.storeFileURLs(for: storeURL) {
+                if fileManager.fileExists(atPath: file.path) { try fileManager.removeItem(at: file) }
+                let original = currentBackupURL.appendingPathComponent(file.lastPathComponent)
+                if fileManager.fileExists(atPath: original.path) {
+                    try fileManager.copyItem(at: original, to: file)
+                }
             }
-
-            try fileManager.copyItem(at: sourceURL, to: storeFileURL)
-            try StoreFileProtectionManager.protectItem(storeFileURL)
+            throw error
         }
 
-        UserDefaults.standard.removeObject(forKey: pendingRestoreBackupNameKey)
         return StoreRecoveryNotice(
             backupDirectory: backupURL,
             originalErrorDescription: "Previous active store was backed up at \(currentBackupURL.path)",
@@ -345,7 +383,7 @@ enum StoreRecoveryManager {
     }
 }
 
-struct StoreRecoverySnapshot {
+struct StoreRecoverySnapshot: Sendable {
     let activeFiles: [StoreRecoveryFileSnapshot]
     let backupDirectories: [StoreBackupSnapshot]
     let pendingRestoreBackupName: String?
@@ -355,7 +393,7 @@ struct StoreRecoverySnapshot {
     }
 }
 
-struct StoreBackupSnapshot: Identifiable {
+struct StoreBackupSnapshot: Identifiable, Sendable {
     let url: URL
     let files: [StoreRecoveryFileSnapshot]
 
@@ -377,7 +415,7 @@ struct StoreBackupSnapshot: Identifiable {
     }
 }
 
-struct StoreRecoveryFileSnapshot: Identifiable {
+struct StoreRecoveryFileSnapshot: Identifiable, Sendable {
     let url: URL
 
     var id: String {

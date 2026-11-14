@@ -3,7 +3,7 @@ import Testing
 
 struct ChatStreamCompletionTests {
     @Test
-    func openAICompletionReasonEndsStreamWithoutDoneSentinel() {
+    func openAICompletionReasonEndsStreamWithoutDoneSentinel() throws {
         let event = """
         {
           "choices": [
@@ -18,7 +18,7 @@ struct ChatStreamCompletionTests {
         var resultParts: [String] = []
         var streamedParts: [String] = []
 
-        let didFinish = APIService.appendOpenAIEvent(
+        let didFinish = try APIService.appendOpenAIEvent(
             event,
             to: &resultParts,
             onStream: { streamedParts.append($0) }
@@ -30,7 +30,7 @@ struct ChatStreamCompletionTests {
     }
 
     @Test
-    func openRouterCompletionReasonEndsStreamAndClosesThinking() {
+    func openRouterCompletionReasonEndsStreamAndClosesThinking() throws {
         let event = """
         {
           "choices": [
@@ -47,7 +47,7 @@ struct ChatStreamCompletionTests {
         var thinkingOpened = true
         var thinkingClosed = false
 
-        let didFinish = APIService.appendOpenRouterEvent(
+        let didFinish = try APIService.appendOpenRouterEvent(
             event,
             to: &resultParts,
             thinkingOpened: &thinkingOpened,

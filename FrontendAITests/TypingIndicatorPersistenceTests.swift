@@ -42,7 +42,8 @@ struct TypingIndicatorPersistenceTests {
         let savedReply = try #require(savedMessages.last)
         let restored = ChatMessageModel(
             content: savedReply.text, isUser: false, variants: savedReply.variants,
-            currentIndex: savedReply.currentVariantIndex ?? 0, restorePersistedFailures: true
+            currentIndex: savedReply.currentVariantIndex ?? 0, restorePersistedFailures: true,
+            messageFormatVersion: savedReply.messageFormatVersion, variantFailureData: savedReply.variantFailureData
         )
         #expect(restored.content == " \nAnswer")
         #expect(restored.variantCount == 1)

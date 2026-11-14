@@ -24,6 +24,10 @@ struct ChatView: View {
     @State var activeGenerationID: UUID?
     @State var hasRestoredDraft = false
     @State var hasLoadedInitialHistory = false
+    @State var isLoadingHistory = false
+    @State var historyLoadFailed = false
+    @State var historyLoadTask: Task<Void, Never>?
+    @State var historyLoadID: UUID?
 
     @State var notification: ChatNotification?
     @State var showMissingAPIAlert = false
@@ -37,6 +41,8 @@ struct ChatView: View {
     @Environment(\.modelContext) var modelContext
     @EnvironmentObject var apiManager: APIManager
     @Environment(PersonaManager.self) var personaManager
+    @Environment(PrivateChatAccess.self) var privateChatAccess: PrivateChatAccess?
+    @Query var chatFolders: [ChatFolder]
     @Query var allBots: [BotModel]
     @Query(sort: [SortDescriptor(\PersonaModel.name)]) var personas: [PersonaModel]
     @State var savedBotModel: BotModel?
@@ -87,7 +93,32 @@ struct ChatView: View {
         personaManager.activePersona(from: personas)
     }
 
+    var canAccessCurrentChat: Bool {
+        PrivateChatVisibility.canAccess(botID: botID, folders: chatFolders,
+                                        isUnlocked: privateChatAccess?.isUnlocked == true)
+    }
+
     var body: some View {
+        Group {
+            if canAccessCurrentChat {
+                chatContent
+            } else {
+                ContentUnavailableView("Private Chat Locked", systemImage: "lock",
+                                       description: Text("Unlock the Private folder to open this conversation."))
+            }
+        }
+        .onChange(of: canAccessCurrentChat) { _, allowed in
+            guard !allowed else { return }
+            cancelHistoryLoading()
+            if isGenerating { stopGeneration() }
+            messages = []
+            currentHistory = nil
+            hasLoadedInitialHistory = false
+            isManualHistoryLoad = false
+        }
+    }
+
+    private var chatContent: some View {
         ZStack {
             chatBackground
 
@@ -101,7 +132,6 @@ struct ChatView: View {
                 .environment(\.chatAppearance, activeChatAppearance)
         }
         .environment(\.bot, bot)
-        .environment(\.personaManager, personaManager)
         .environment(\.isGenerating, isGenerating)
         .environment(\.showCursor, true)
         .navigationTitle("")
@@ -115,13 +145,14 @@ struct ChatView: View {
                 Button("New Chat", systemImage: "square.and.pencil") {
                     startNewChatTapped()
                 }
+                .disabled(isLoadingHistory)
             }
         }
         .onAppear {
             migrateLegacyWallpaperIfNeeded()
             refreshActiveAppearance()
             restoreDraftIfNeeded()
-            if !hasLoadedInitialHistory && !isManualHistoryLoad && !isPreviewSeeded {
+            if !hasLoadedInitialHistory && !isLoadingHistory && !isManualHistoryLoad && !isPreviewSeeded {
                 hasLoadedInitialHistory = true
                 loadHistory()
             }
@@ -141,8 +172,23 @@ struct ChatView: View {
         .onDisappear {
             persistDraftImmediately()
             guard !showCharacterProfile else { return }
+            cancelHistoryLoading()
             if isGenerating {
                 stopGeneration()
+            }
+        }
+        .disabled(isLoadingHistory || historyLoadFailed)
+        .overlay {
+            if isLoadingHistory { ProgressView("Loading conversation…") }
+            if historyLoadFailed {
+                ContentUnavailableView {
+                    Label("Couldn’t Load Chat", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text("Your saved conversation has not been changed.")
+                } actions: {
+                    Button("Try Again") { loadHistory() }
+                }
+                .background(.background)
             }
         }
         .sheet(isPresented: $openSettings) {
@@ -221,6 +267,7 @@ struct ChatView: View {
                     saveChatHistory()
                 },
                 onSelectHistory: {
+                    guard saveChatHistory() else { return }
                     loadSelectedHistory($0)
                     showCharacterProfile = false
                 },

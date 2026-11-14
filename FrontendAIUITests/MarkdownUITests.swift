@@ -20,7 +20,10 @@ final class MarkdownUITests: XCTestCase {
         app.buttons["streaming.send"].tap()
         XCTAssertTrue(renderedText("Live Markdown", in: app).waitForExistence(timeout: 10))
         XCTAssertTrue(renderedText("All done.", in: app).waitForExistence(timeout: 15))
+        // The final text arrives before streaming completes and the controls settle.
+        XCTAssertTrue(app.buttons["Stop generating"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.links["the site"].exists)
+        XCTAssertTrue(app.links["the site"].isHittable)
         app.links["the site"].tap()
         XCTAssertTrue(app.alerts["Open external link?"].waitForExistence(timeout: 5))
         app.alerts.buttons["Cancel"].tap()

@@ -670,7 +670,14 @@ struct CreateAPIServerView: View {
                 customCACertificateData: effectiveCustomCACertificateData
             )
             let session = TLSSessionFactory.makeSession(policy: tlsPolicy)
-            let (data, _) = try await session.data(for: request)
+            defer { session.invalidateAndCancel() }
+            let (data, response) = try await APIResponseReader.data(
+                for: request, session: session, maximumByteCount: 16 * 1_024 * 1_024
+            )
+            guard let response = response as? HTTPURLResponse,
+                  (200..<300).contains(response.statusCode) else {
+                throw APIStreamError.providerFailure(statusCode: (response as? HTTPURLResponse)?.statusCode)
+            }
 
             if let result = try? JSONDecoder().decode(OpenAIModelList.self, from: data) {
                 availableModels = result.data.map { $0.id }

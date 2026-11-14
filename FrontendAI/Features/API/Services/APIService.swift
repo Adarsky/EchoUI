@@ -16,9 +16,20 @@ struct OpenAIStreamChunk: Codable {
 
 struct ServerSentEventParser {
     private var dataLines: [String] = []
+    private var bufferedBytes = 0
+    private var isFirstLine = true
+    private let limits: APIStreamLimits
 
-    mutating func consume(line: String) -> String? {
-        let normalizedLine = line.last == "\r" ? String(line.dropLast()) : line
+    init(limits: APIStreamLimits = .standard) {
+        self.limits = limits
+    }
+
+    mutating func consume(line: String) throws -> String? {
+        var normalizedLine = line.last == "\r" ? String(line.dropLast()) : line
+        if isFirstLine {
+            isFirstLine = false
+            if normalizedLine.hasPrefix("\u{FEFF}") { normalizedLine.removeFirst() }
+        }
 
         if normalizedLine.isEmpty {
             return finishEvent()
@@ -41,9 +52,16 @@ struct ServerSentEventParser {
         }
 
         if field == "data" {
+            let addedBytes = value.utf8.count + (dataLines.isEmpty ? 0 : 1)
+            guard dataLines.count < limits.eventLines,
+                  addedBytes <= limits.eventBytes - bufferedBytes else {
+                throw APIStreamError.responseTooLarge
+            }
+            bufferedBytes += addedBytes
             dataLines.append(String(value))
-            let combinedData = dataLines.joined(separator: "\n")
-            if isCompleteStreamingEvent(combinedData) {
+            // Support providers omitting blank separators without reparsing a
+            // growing, incomplete multiline event on every line (quadratic work).
+            if dataLines.count == 1, isCompleteStreamingEvent(String(value)) {
                 return finishEvent()
             }
         }
@@ -56,7 +74,10 @@ struct ServerSentEventParser {
 
     private mutating func finishEvent() -> String? {
         guard !dataLines.isEmpty else { return nil }
-        defer { dataLines.removeAll(keepingCapacity: true) }
+        defer {
+            dataLines.removeAll(keepingCapacity: true)
+            bufferedBytes = 0
+        }
         return dataLines.joined(separator: "\n")
     }
 
@@ -99,13 +120,14 @@ actor APIService {
         messages: [ChatPayloadMessage],
         config: ServerConfig,
         onStream: ((String) -> Void)? = nil,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        limits: APIStreamLimits = .standard
     ) async throws -> String {
         switch config.type {
         case .openai:
-            return try await sendToOpenAI(messages: messages, config: config, onStream: onStream, session: session)
+            return try await sendToOpenAI(messages: messages, config: config, onStream: onStream, session: session, limits: limits)
         case .openrouter:
-            return try await sendToOpenRouter(messages: messages, config: config, onStream: onStream, session: session)
+            return try await sendToOpenRouter(messages: messages, config: config, onStream: onStream, session: session, limits: limits)
         }
     }
 
@@ -113,7 +135,8 @@ actor APIService {
         messages: [ChatPayloadMessage],
         config: ServerConfig,
         onStream: ((String) -> Void)? = nil,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        limits: APIStreamLimits = .standard
     ) async throws -> String {
         let body = makeOpenAIRequestBody(messages: messages, config: config)
 
@@ -142,33 +165,22 @@ actor APIService {
         let requestSession = session ?? TLSSessionFactory.makeSession(policy: config.tlsPolicy)
         defer { if session == nil { requestSession.finishTasksAndInvalidate() } }
         let (stream, response) = try await requestSession.bytes(for: request)
+        defer { stream.task.cancel() }
 
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode) else {
+        guard let httpResponse = response as? HTTPURLResponse else {
             throw NSError(domain: "APIService", code: -1003,
                           userInfo: [NSLocalizedDescriptionKey: "Invalid response code"])
         }
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw APIStreamError.providerFailure(statusCode: httpResponse.statusCode)
+        }
 
         var finalResultParts: [String] = []
-
-        var eventParser = ServerSentEventParser()
-        var didFinishStream = false
-
-        for try await line in stream.lines {
-            try Task.checkCancellation()
-            if let eventData = eventParser.consume(line: line),
-               appendOpenAIEvent(eventData, to: &finalResultParts, onStream: onStream) {
-                didFinishStream = true
-                break
-            }
+        var replyBytes = 0
+        try await readEvents(from: stream, limits: limits) { eventData in
+            try appendOpenAIEvent(eventData, to: &finalResultParts, onStream: onStream,
+                                  replyByteCount: &replyBytes, maximumReplyBytes: limits.replyBytes)
         }
-
-        if !didFinishStream, let eventData = eventParser.finish() {
-            didFinishStream = appendOpenAIEvent(eventData, to: &finalResultParts, onStream: onStream)
-        }
-
-        try Task.checkCancellation()
-        guard didFinishStream else { throw APIStreamError.incompleteStream }
         return finalResultParts.joined()
     }
 
@@ -176,7 +188,8 @@ actor APIService {
         messages: [ChatPayloadMessage],
         config: ServerConfig,
         onStream: ((String) -> Void)? = nil,
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        limits: APIStreamLimits = .standard
     ) async throws -> String {
         let body = makeOpenRouterRequestBody(messages: messages, config: config)
 
@@ -205,6 +218,7 @@ actor APIService {
         let requestSession = session ?? TLSSessionFactory.makeSession(policy: config.tlsPolicy)
         defer { if session == nil { requestSession.finishTasksAndInvalidate() } }
         let (stream, response) = try await requestSession.bytes(for: request)
+        defer { stream.task.cancel() }
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw NSError(domain: "APIService", code: -1002,
@@ -223,38 +237,36 @@ actor APIService {
         var finalResultParts: [String] = []
         var injectedThinkingOpened = false
         var injectedThinkingClosed = false
-
-        var eventParser = ServerSentEventParser()
-        var didFinishStream = false
-
-        for try await line in stream.lines {
-            try Task.checkCancellation()
-            if let eventData = eventParser.consume(line: line),
-               appendOpenRouterEvent(
-                    eventData,
-                    to: &finalResultParts,
-                    thinkingOpened: &injectedThinkingOpened,
-                    thinkingClosed: &injectedThinkingClosed,
-                    onStream: onStream
-               ) {
-                didFinishStream = true
-                break
-            }
-        }
-
-        if !didFinishStream, let eventData = eventParser.finish() {
-            didFinishStream = appendOpenRouterEvent(
-                eventData,
-                to: &finalResultParts,
-                thinkingOpened: &injectedThinkingOpened,
-                thinkingClosed: &injectedThinkingClosed,
-                onStream: onStream
+        var replyBytes = 0
+        try await readEvents(from: stream, limits: limits) { eventData in
+            try appendOpenRouterEvent(
+                eventData, to: &finalResultParts,
+                thinkingOpened: &injectedThinkingOpened, thinkingClosed: &injectedThinkingClosed,
+                onStream: onStream, replyByteCount: &replyBytes, maximumReplyBytes: limits.replyBytes
             )
         }
-
-        try Task.checkCancellation()
-        guard didFinishStream else { throw APIStreamError.incompleteStream }
         return finalResultParts.joined()
+    }
+
+    private static func readEvents(
+        from stream: URLSession.AsyncBytes,
+        limits: APIStreamLimits,
+        consume: (String) throws -> Bool
+    ) async throws {
+        var lines = ServerSentEventLineParser(maximumByteCount: limits.lineBytes)
+        var events = ServerSentEventParser(limits: limits)
+        var receivedBytes = 0
+        for try await byte in stream {
+            try Task.checkCancellation()
+            guard receivedBytes < limits.responseBytes else { throw APIStreamError.responseTooLarge }
+            receivedBytes += 1
+            if let line = try lines.consume(byte),
+               let event = try events.consume(line: line), try consume(event) { return }
+        }
+        try Task.checkCancellation()
+        if let line = lines.finish(), let event = try events.consume(line: line), try consume(event) { return }
+        if let event = events.finish(), try consume(event) { return }
+        throw APIStreamError.incompleteStream
     }
 
     static func makeOpenAIRequestBody(
@@ -327,9 +339,23 @@ actor APIService {
         _ eventData: String,
         to resultParts: inout [String],
         onStream: ((String) -> Void)?
-    ) -> Bool {
+    ) throws -> Bool {
+        var replyBytes = resultParts.reduce(0) { $0 + $1.utf8.count }
+        return try appendOpenAIEvent(eventData, to: &resultParts, onStream: onStream,
+                                     replyByteCount: &replyBytes, maximumReplyBytes: APIStreamLimits.standard.replyBytes)
+    }
+
+    private static func appendOpenAIEvent(
+        _ eventData: String,
+        to resultParts: inout [String],
+        onStream: ((String) -> Void)?,
+        replyByteCount: inout Int,
+        maximumReplyBytes: Int
+    ) throws -> Bool {
         let normalized = eventData.trimmingCharacters(in: .whitespacesAndNewlines)
         if normalized == "[DONE]" { return true }
+        if normalized.isEmpty { return false }
+        try validateEvent(normalized)
 
         guard
             let jsonData = normalized.data(using: .utf8),
@@ -340,6 +366,7 @@ actor APIService {
         }
 
         if let content = choice.delta.content, !content.isEmpty {
+            try accountForReply(content, byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
             resultParts.append(content)
             onStream?(content)
         }
@@ -352,19 +379,39 @@ actor APIService {
         thinkingOpened: inout Bool,
         thinkingClosed: inout Bool,
         onStream: ((String) -> Void)?
-    ) -> Bool {
+    ) throws -> Bool {
+        var replyBytes = resultParts.reduce(0) { $0 + $1.utf8.count }
+        return try appendOpenRouterEvent(
+            eventData, to: &resultParts, thinkingOpened: &thinkingOpened, thinkingClosed: &thinkingClosed,
+            onStream: onStream, replyByteCount: &replyBytes, maximumReplyBytes: APIStreamLimits.standard.replyBytes
+        )
+    }
+
+    private static func appendOpenRouterEvent(
+        _ eventData: String,
+        to resultParts: inout [String],
+        thinkingOpened: inout Bool,
+        thinkingClosed: inout Bool,
+        onStream: ((String) -> Void)?,
+        replyByteCount: inout Int,
+        maximumReplyBytes: Int
+    ) throws -> Bool {
         let normalized = eventData.trimmingCharacters(in: .whitespacesAndNewlines)
         if normalized == "[DONE]" { return true }
+        if normalized.isEmpty { return false }
+        try validateEvent(normalized)
         guard let jsonData = normalized.data(using: .utf8) else { return false }
 
         let parsed = parseOpenRouterStreamDelta(from: jsonData)
         if !parsed.reasoning.isEmpty {
             if !thinkingOpened {
+                try accountForReply("<think>", byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
                 resultParts.append("<think>")
                 onStream?("<think>")
                 thinkingOpened = true
             }
             for reasoningChunk in parsed.reasoning {
+                try accountForReply(reasoningChunk, byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
                 resultParts.append(reasoningChunk)
                 onStream?(reasoningChunk)
             }
@@ -372,22 +419,46 @@ actor APIService {
 
         if !parsed.content.isEmpty {
             if thinkingOpened && !thinkingClosed {
+                try accountForReply("</think>", byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
                 resultParts.append("</think>")
                 onStream?("</think>")
                 thinkingClosed = true
             }
             for contentChunk in parsed.content {
+                try accountForReply(contentChunk, byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
                 resultParts.append(contentChunk)
                 onStream?(contentChunk)
             }
         }
 
         if parsed.didFinish && thinkingOpened && !thinkingClosed {
+            try accountForReply("</think>", byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
             resultParts.append("</think>")
             onStream?("</think>")
             thinkingClosed = true
         }
         return parsed.didFinish
+    }
+
+    private static func accountForReply(_ content: String, byteCount: inout Int, maximumByteCount: Int) throws {
+        let addedBytes = content.utf8.count
+        guard addedBytes <= maximumByteCount - byteCount else { throw APIStreamError.responseTooLarge }
+        byteCount += addedBytes
+    }
+
+    private static func validateEvent(_ event: String) throws {
+        guard let data = event.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw APIStreamError.malformedEvent
+        }
+        let choices = root["choices"] as? [[String: Any]] ?? []
+        let hasError = root["error"].map { !($0 is NSNull) } ?? false
+        guard hasError || choices.contains(where: { ($0["finish_reason"] as? String) == "error" }) else { return }
+        let error = root["error"] as? [String: Any]
+        let statusCode = (error?["code"] as? Int) ?? (error?["code"] as? String).flatMap(Int.init)
+        // Server messages may contain reflected prompts or credentials. Only
+        // propagate the status category, never the untrusted error body.
+        throw APIStreamError.providerFailure(statusCode: statusCode)
     }
 
     private static func parseOpenRouterStreamDelta(from data: Data) -> (content: [String], reasoning: [String], didFinish: Bool) {

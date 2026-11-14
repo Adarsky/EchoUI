@@ -38,6 +38,8 @@ enum ChatHistoryWriter {
                 entity.variants = values.variants
                 entity.currentVariantIndex = values.currentVariantIndex
                 entity.isGreeting = message.isGreeting
+                entity.messageFormatVersion = values.messageFormatVersion
+                entity.variantFailureData = values.variantFailureData
                 return entity
             }
 
@@ -110,6 +112,8 @@ enum ChatHistoryWriter {
         let variants: [String]?
         let currentVariantIndex: Int?
         let isGreeting: Bool?
+        let messageFormatVersion: Int?
+        let variantFailureData: Data?
 
         init(_ entity: ChatMessageEntity) {
             self.entity = entity
@@ -119,6 +123,8 @@ enum ChatHistoryWriter {
             variants = entity.variants
             currentVariantIndex = entity.currentVariantIndex
             isGreeting = entity.isGreeting
+            messageFormatVersion = entity.messageFormatVersion
+            variantFailureData = entity.variantFailureData
         }
 
         func restore() {
@@ -128,6 +134,8 @@ enum ChatHistoryWriter {
             entity.variants = variants
             entity.currentVariantIndex = currentVariantIndex
             entity.isGreeting = isGreeting
+            entity.messageFormatVersion = messageFormatVersion
+            entity.variantFailureData = variantFailureData
         }
     }
 }

@@ -2,13 +2,23 @@ import SwiftUI
 import SwiftData
 
 struct StatsView: View {
+    @Environment(PrivateChatAccess.self) private var privateChatAccess: PrivateChatAccess?
+    @Query private var folders: [ChatFolder]
     @Query private var bots: [BotModel]
     @Query private var histories: [ChatHistory]
 
+    private var isUnlocked: Bool { privateChatAccess?.isUnlocked == true }
+    private var accessibleHistories: [ChatHistory] {
+        PrivateChatVisibility.visibleHistories(from: histories, folders: folders, isUnlocked: isUnlocked)
+    }
+    private var accessibleBots: [BotModel] {
+        bots.filter { PrivateChatVisibility.canAccess(botID: $0.id, folders: folders, isUnlocked: isUnlocked) }
+    }
+
     var body: some View {
-        let rows = CharacterStatsRow.makeRows(bots: bots, histories: histories)
+        let rows = CharacterStatsRow.makeRows(bots: accessibleBots, histories: accessibleHistories)
         let totalMessages = rows.reduce(0) { $0 + $1.messageCount }
-        let activity = UsageActivityDay.lastWeek(histories: histories)
+        let activity = UsageActivityDay.lastWeek(histories: accessibleHistories)
 
         List {
             Section {
@@ -22,7 +32,7 @@ struct StatsView: View {
                         Divider()
                         UsageMetricPair(
                             firstTitle: "Characters", firstValue: rows.count.formatted(),
-                            secondTitle: "Saved chats", secondValue: histories.count.formatted()
+                            secondTitle: "Saved chats", secondValue: accessibleHistories.count.formatted()
                         )
                     }
                 }

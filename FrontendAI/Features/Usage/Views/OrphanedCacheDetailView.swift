@@ -1,9 +1,22 @@
 import SwiftUI
+import SwiftData
 
 struct OrphanedCacheDetailView: View {
     let row: CacheRow
+    @Environment(PrivateChatAccess.self) private var privateChatAccess: PrivateChatAccess?
+    @Query private var folders: [ChatFolder]
 
     var body: some View {
+        Group {
+            if PrivateChatVisibility.canAccess(botID: row.id, folders: folders, isUnlocked: privateChatAccess?.isUnlocked == true) {
+                details
+            } else {
+                ContentUnavailableView("Private Chat Locked", systemImage: "lock")
+            }
+        }
+    }
+
+    private var details: some View {
         List {
             Section {
                 UsageHero(

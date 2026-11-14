@@ -75,7 +75,7 @@ enum PortableStoreBackup {
         return encoded
     }
 
-    static func importBackupData(_ data: Data) throws -> StoreBackupSnapshot {
+    static func importBackupData(_ data: Data, storeURL: URL = StoreRecoveryManager.defaultStoreURL()) throws -> StoreBackupSnapshot {
         guard data.count <= maximumArchiveByteCount else {
             throw PortableStoreBackupError.archiveTooLarge
         }
@@ -111,7 +111,6 @@ enum PortableStoreBackup {
             throw PortableStoreBackupError.invalidStoreFile
         }
 
-        let storeURL = StoreRecoveryManager.defaultStoreURL()
         let backupsRootURL = StoreBackupManager.backupsRootURL(for: storeURL)
         let importedBackupURL = backupsRootURL.appendingPathComponent(
             "Imported-\(backupTimestamp(for: Date()))-\(String(UUID().uuidString.prefix(8)))",
@@ -122,10 +121,12 @@ enum PortableStoreBackup {
             try StoreFileProtectionManager.protectDirectory(importedBackupURL, excludeFromDeviceBackup: true)
 
             for file in payload.files {
+                try Task.checkCancellation()
                 let destinationURL = importedBackupURL.appendingPathComponent(file.name)
                 try file.data.write(to: destinationURL, options: [.atomic])
                 try StoreFileProtectionManager.protectItem(destinationURL)
             }
+            try StoreBackupValidation.validate(importedBackupURL.appendingPathComponent("FrontendAI.store"))
         } catch {
             try? FileManager.default.removeItem(at: importedBackupURL)
             throw error
@@ -185,6 +186,7 @@ enum PortableStoreBackupError: LocalizedError {
     case decodedPayloadTooLarge
     case invalidFileList
     case invalidStoreFile
+    case incompatibleStore
     case snapshotFailed(String)
 
     var errorDescription: String? {
@@ -201,13 +203,15 @@ enum PortableStoreBackupError: LocalizedError {
             return "The backup contains unexpected or duplicate store files."
         case .invalidStoreFile:
             return "The backup does not contain a valid SQLite store file."
+        case .incompatibleStore:
+            return "The backup is not a compatible FrontendAI data store."
         case let .snapshotFailed(message):
             return "The active store snapshot could not be created: \(message)"
         }
     }
 }
 
-private enum SQLiteStoreSnapshot {
+enum SQLiteStoreSnapshot {
     static func makeSnapshotData(from sourceURL: URL, maximumByteCount: Int) throws -> Data {
         let fileManager = FileManager.default
         let temporaryURL = fileManager.temporaryDirectory
@@ -262,6 +266,7 @@ private enum SQLiteStoreSnapshot {
         var result = sqlite3_backup_step(backup, 256)
         var retryCount = 0
         while result == SQLITE_OK || result == SQLITE_BUSY || result == SQLITE_LOCKED {
+            try Task.checkCancellation()
             if result == SQLITE_BUSY || result == SQLITE_LOCKED {
                 retryCount += 1
                 guard retryCount <= 200 else {

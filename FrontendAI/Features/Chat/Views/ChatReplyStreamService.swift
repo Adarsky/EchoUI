@@ -181,7 +181,23 @@ enum ChatReplyStreamService {
 
     static func userFacingFailure(from error: Error) -> ChatReplyFailure {
         if let streamError = error as? APIStreamError {
-            return ChatReplyFailure(kind: .connectionInterrupted, message: streamError.localizedDescription)
+            let kind: ChatReplyFailure.Kind
+            switch streamError {
+            case .incompleteStream:
+                kind = .connectionInterrupted
+            case .providerFailure(let statusCode):
+                switch statusCode {
+                case 401, 403: kind = .authentication
+                case 429: kind = .rateLimited
+                case 408, 504: kind = .timedOut
+                default: kind = .serverUnavailable
+                }
+            case .malformedEvent:
+                kind = .configuration
+            case .responseTooLarge:
+                kind = .unknown
+            }
+            return ChatReplyFailure(kind: kind, message: streamError.localizedDescription)
         }
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain {

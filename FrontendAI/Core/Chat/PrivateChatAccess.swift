@@ -11,13 +11,24 @@ final class PrivateChatAccess {
     private var context: LAContext?
 
     func authorize() async throws -> Bool {
+        try await authorize(policy: .deviceOwnerAuthenticationWithBiometrics, reason: "Unlock private chats.")
+    }
+
+    func authorizeBackupAccess() async throws -> Bool {
+        // Backups may contain private chats even when their store cannot be opened.
+        // Device authentication also works on devices without enrolled biometrics.
+        lock()
+        return try await authorize(policy: .deviceOwnerAuthentication, reason: "Access all chats in this backup, including private conversations.")
+    }
+
+    private func authorize(policy: LAPolicy, reason: String) async throws -> Bool {
         let context = LAContext()
         context.localizedCancelTitle = "Cancel"
         return try await authorize(using: {
             self.context = context
             return try await context.evaluatePolicy(
-                .deviceOwnerAuthenticationWithBiometrics,
-                localizedReason: "Unlock private chats."
+                policy,
+                localizedReason: reason
             )
         })
     }

@@ -540,6 +540,7 @@ private enum ChatFolderFeedbackKind {
     case warning
 }
 
+@MainActor
 private func folderFeedback(_ kind: ChatFolderFeedbackKind) {
     #if os(iOS)
     switch kind {

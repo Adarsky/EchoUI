@@ -21,17 +21,6 @@ extension EnvironmentValues {
     }
 }
 
-// MARK: - PersonaManager
-struct PersonaManagerKey: EnvironmentKey {
-    static let defaultValue = PersonaManager()
-}
-extension EnvironmentValues {
-    var personaManager: PersonaManager {
-        get { self[PersonaManagerKey.self] }
-        set { self[PersonaManagerKey.self] = newValue }
-    }
-}
-
 // MARK: - IsGenerating
 struct IsGeneratingKey: EnvironmentKey {
     static let defaultValue: Bool = false

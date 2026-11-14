@@ -78,7 +78,9 @@ struct ChatReplyFailureTests {
             isUser: false,
             variants: values?.variants,
             currentIndex: values?.currentVariantIndex ?? 0,
-            restorePersistedFailures: true
+            restorePersistedFailures: true,
+            messageFormatVersion: values?.messageFormatVersion,
+            variantFailureData: values?.variantFailureData
         )
 
         #expect(values != nil)
@@ -104,7 +106,9 @@ struct ChatReplyFailureTests {
             isUser: false,
             variants: values?.variants,
             currentIndex: values?.currentVariantIndex ?? 0,
-            restorePersistedFailures: true
+            restorePersistedFailures: true,
+            messageFormatVersion: values?.messageFormatVersion,
+            variantFailureData: values?.variantFailureData
         )
 
         #expect(message.contentForConversation == "A complete reply")
@@ -139,7 +143,9 @@ struct ChatReplyFailureTests {
             isUser: false,
             variants: values?.variants,
             currentIndex: values?.currentVariantIndex ?? 0,
-            restorePersistedFailures: true
+            restorePersistedFailures: true,
+            messageFormatVersion: values?.messageFormatVersion,
+            variantFailureData: values?.variantFailureData
         )
 
         #expect(message.allVariants.count == 3)
@@ -153,31 +159,29 @@ struct ChatReplyFailureTests {
 
     @Test
     @MainActor
-    func legacyPlainErrorRestoresAsStructuredFailure() {
+    func ambiguousLegacyPlainErrorRemainsVerbatim() {
         let message = ChatMessageModel(
             content: "Error: Network connection was interrupted.",
             isUser: false,
             restorePersistedFailures: true
         )
 
-        #expect(message.content.isEmpty)
-        #expect(message.failure?.kind == .connectionInterrupted)
-        #expect(message.failure?.title == "Connection Interrupted")
-        #expect(message.failure?.message == "The connection dropped while the reply was being generated.")
+        #expect(message.content == "Error: Network connection was interrupted.")
+        #expect(message.failure == nil)
     }
 
     @Test
     @MainActor
-    func legacyWarningPreservesPartialReplyAndRestoresFailure() {
+    func ambiguousLegacyWarningRemainsVerbatim() {
         let message = ChatMessageModel(
             content: "Here is the partial reply.⚠️ Error: The request timed out.",
             isUser: false,
             restorePersistedFailures: true
         )
 
-        #expect(message.content == "Here is the partial reply.")
-        #expect(message.failure?.kind == .timedOut)
-        #expect(message.contentForConversation == nil)
+        #expect(message.content == "Here is the partial reply.⚠️ Error: The request timed out.")
+        #expect(message.failure == nil)
+        #expect(message.contentForConversation == message.content)
     }
 
     @Test

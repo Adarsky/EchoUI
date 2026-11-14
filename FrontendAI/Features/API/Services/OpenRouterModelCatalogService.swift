@@ -347,7 +347,10 @@ enum OpenRouterModelCatalogService {
         let request = try makeModelsRequest(baseURL: baseURL, apiKey: apiKey)
 
         let session = TLSSessionFactory.makeSession(policy: tlsPolicy)
-        let (data, response) = try await session.data(for: request)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await APIResponseReader.data(
+            for: request, session: session, maximumByteCount: 16 * 1_024 * 1_024
+        )
         guard let httpResponse = response as? HTTPURLResponse else {
             throw OpenRouterModelCatalogServiceError.invalidResponse
         }

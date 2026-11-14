@@ -135,7 +135,9 @@ struct TypingIndicatorStateTests {
             isUser: false,
             variants: snapshot?.variants,
             currentIndex: snapshot?.currentVariantIndex ?? 0,
-            restorePersistedFailures: true
+            restorePersistedFailures: true,
+            messageFormatVersion: snapshot?.messageFormatVersion,
+            variantFailureData: snapshot?.variantFailureData
         )
 
         #expect(snapshot?.text == "Selected reply")
@@ -163,7 +165,9 @@ struct TypingIndicatorStateTests {
             isUser: false,
             variants: snapshot?.variants,
             currentIndex: snapshot?.currentVariantIndex ?? 0,
-            restorePersistedFailures: true
+            restorePersistedFailures: true,
+            messageFormatVersion: snapshot?.messageFormatVersion,
+            variantFailureData: snapshot?.variantFailureData
         )
 
         #expect(snapshot?.variants?.count == 2)

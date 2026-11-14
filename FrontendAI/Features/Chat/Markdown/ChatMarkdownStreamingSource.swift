@@ -7,7 +7,30 @@ enum ChatMarkdownStreamingSource {
         var count: Int
     }
 
+    // Provisional formatting is optional. A fixed work budget keeps adversarial or
+    // deeply unfinished syntax from repeatedly rescanning text or exhausting the stack.
+    private static let maximumCompletionPasses = 8
+    private static let maximumCompletionBytes = 256 * 1_024
+
+    private enum Completion {
+        case finished(String)
+        case retry(String)
+    }
+
     static func completing(_ source: String) -> String {
+        guard source.utf8.count <= maximumCompletionBytes else { return source }
+        var candidate = source
+        for _ in 0..<maximumCompletionPasses {
+            switch completionPass(candidate) {
+            case let .finished(completed): return completed
+            case let .retry(rewritten): candidate = rewritten
+            }
+        }
+        // Exact Markdown is preferable to unbounded speculative formatting.
+        return source
+    }
+
+    private static func completionPass(_ source: String) -> Completion {
         let characters = Array(source)
         var delimiters: [Delimiter] = []
         var codeLength = 0
@@ -16,6 +39,7 @@ enum ChatMarkdownStreamingSource {
         var index = 0
         var lineStart = 0
         var pendingBracket: Int?
+        var hasRemainingAngleClose = true
 
         while index < characters.count {
             if index == lineStart {
@@ -81,7 +105,7 @@ enum ChatMarkdownStreamingSource {
             if character == "`" {
                 let count = characters[index...].prefix(while: { $0 == "`" }).count
                 if codeLength == 0 {
-                    if index + count == characters.count { return completing(String(characters[..<index])) }
+                    if index + count == characters.count { return .retry(String(characters[..<index])) }
                     codeLength = count
                 }
                 else if codeLength == count { codeLength = 0 }
@@ -92,9 +116,13 @@ enum ChatMarkdownStreamingSource {
             if codeLength > 0 { index += 1; continue }
 
             // Autolink destinations and HTML attributes are not emphasis delimiters.
-            if character == "<", let end = characters[index...].firstIndex(of: ">") {
-                index = end + 1
-                continue
+            if character == "<", hasRemainingAngleClose {
+                if let end = characters[index...].firstIndex(of: ">") {
+                    index = end + 1
+                    continue
+                }
+                // No later '<' can find a closing '>'; scan the suffix only once.
+                hasRemainingAngleClose = false
             }
 
             if character == "[" { pendingBracket = index }
@@ -121,7 +149,7 @@ enum ChatMarkdownStreamingSource {
                     }
                     if depth > 0 {
                         let start = bracket > 0 && characters[bracket - 1] == "!" ? bracket - 1 : bracket
-                        return completing(String(characters[..<start]) + String(characters[(bracket + 1)..<index]))
+                        return .retry(String(characters[..<start]) + String(characters[(bracket + 1)..<index]))
                     }
                     index = cursor
                     pendingBracket = nil
@@ -159,23 +187,23 @@ enum ChatMarkdownStreamingSource {
                     delimiters.append(Delimiter(marker: character, count: remaining))
                 } else if remaining > 0, next == nil, previousSpace {
                     // A just-arrived opening marker has no visible content yet.
-                    return completing(String(characters[..<index]))
+                    return .retry(String(characters[..<index]))
                 }
             }
             index += count
         }
 
-        guard fence == nil else { return source }
+        guard fence == nil else { return .finished(source) }
         if let bracket = pendingBracket, codeLength == 0 {
             let start = bracket > 0 && characters[bracket - 1] == "!" ? bracket - 1 : bracket
-            return completing(String(characters[..<start]) + String(characters[(bracket + 1)...]))
+            return .retry(String(characters[..<start]) + String(characters[(bracket + 1)...]))
         }
         let suffix = String(repeating: "`", count: codeLength - partialCodeClose)
             + delimiters.reversed().map { String(repeating: String($0.marker), count: $0.count) }.joined()
-        guard !suffix.isEmpty else { return source }
+        guard !suffix.isEmpty else { return .finished(source) }
         let trailing = characters.reversed().prefix(while: \.isWhitespace).count
         let boundary = characters.count - trailing
-        return String(characters[..<boundary]) + suffix + String(characters[boundary...])
+        return .finished(String(characters[..<boundary]) + suffix + String(characters[boundary...]))
     }
 
     private static func isPunctuation(_ character: Character) -> Bool {

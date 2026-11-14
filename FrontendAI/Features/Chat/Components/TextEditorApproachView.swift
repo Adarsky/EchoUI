@@ -2,13 +2,9 @@ import SwiftUI
 
 struct TextEditorApproachView: View {
     
-    @State private var text: String?
+    @State private var text = ""
     
     let placeholder = "Enter Text Here"
-    
-    init() {
-        UITextView.appearance().backgroundColor = .clear
-    }
     
     var body: some View {
         VStack {
@@ -18,10 +14,10 @@ struct TextEditorApproachView: View {
                         .opacity(0.3)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     
-                    Text(text ?? placeholder)
+                    Text(text.isEmpty ? placeholder : text)
                         .padding()
-                        .opacity(text == nil ? 1 : 0)
-                    TextEditor(text: Binding($text, replacingNilWith: ""))
+                        .opacity(text.isEmpty ? 1 : 0)
+                    TextEditor(text: $text)
                         .scrollContentBackground(.hidden)
                         .frame(minHeight: 30, alignment: .leading)
                         .cornerRadius(6.0)
@@ -37,22 +33,6 @@ struct TextEditorApproachView_Previews: PreviewProvider {
     static var previews: some View {
         TextEditorApproachView()
     }
-}
-
-public extension Binding where Value: Equatable {
-    
-    init(_ source: Binding<Value?>, replacingNilWith nilProxy: Value) {
-        self.init(
-            get: { source.wrappedValue ?? nilProxy },
-            set: { newValue in
-                if newValue == nilProxy {
-                    source.wrappedValue = nil
-                } else {
-                    source.wrappedValue = newValue
-                }
-            }
-        )
-    }    
 }
 
 #Preview {

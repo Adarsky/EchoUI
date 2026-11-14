@@ -87,4 +87,20 @@ struct ChatMarkdownStreamingTests {
         message.setStreaming(false)
         #expect(String(message.markdownBlocks[0].parts[0].text.characters) == "*already italic")
     }
+
+    @Test(arguments: ["[", "<"])
+    func adversarialUnclosedDelimitersHaveBoundedWork(_ delimiter: String) {
+        let source = String(repeating: delimiter, count: 16_000)
+        // Previously '[' recursed 16,000 times and crashed the process; '<' repeatedly
+        // searched the remaining suffix. Budget exhaustion preserves exact input.
+        #expect(ChatMarkdownStreamingSource.completing(source) == source)
+        var renderer = ChatMarkdownRenderer()
+        #expect(!renderer.render(source, isStreaming: true).isEmpty)
+    }
+
+    @Test
+    func oversizedProvisionalTailKeepsExactSource() {
+        let source = "*" + String(repeating: "text ", count: 60_000)
+        #expect(ChatMarkdownStreamingSource.completing(source) == source)
+    }
 }

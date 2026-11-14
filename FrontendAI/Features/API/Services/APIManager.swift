@@ -45,7 +45,10 @@ class APIManager: ObservableObject {
         
         do {
             let session = TLSSessionFactory.makeSession(policy: server.tlsPolicy)
-            let (_, response) = try await session.data(for: request)
+            defer { session.invalidateAndCancel() }
+            // A status probe only needs the headers, not the entire model list.
+            let (stream, response) = try await session.bytes(for: request)
+            defer { stream.task.cancel() }
             guard let httpResponse = response as? HTTPURLResponse else {
                 return .offline
             }

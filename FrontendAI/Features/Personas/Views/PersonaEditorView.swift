@@ -3,6 +3,31 @@ import SwiftData
 import SwiftUI
 import UIKit
 
+private struct PersonaPhotoPreview: View {
+    let data: Data?
+    let systemName: String
+
+    var body: some View {
+        Group {
+            if let data, let image = UIImage(data: data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: systemName)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(.secondary)
+                    .padding(14)
+            }
+        }
+        .frame(width: 56, height: 56)
+        .background(Color(.tertiarySystemFill), in: Circle())
+        .clipShape(Circle())
+        .accessibilityHidden(true)
+    }
+}
+
 struct PersonaEditorView: View {
     let source: PersonaModel?
     let isFork: Bool
@@ -52,6 +77,9 @@ struct PersonaEditorView: View {
     }
 
     var body: some View {
+        let photoData = avatarData
+        let photoSystemName = source?.avatarSystemName ?? "person.crop.circle.fill"
+        let photoTitle = avatarData == nil ? "Choose a photo" : "Change photo"
         Form {
             if isFork, let source {
                 Section {
@@ -64,11 +92,11 @@ struct PersonaEditorView: View {
             Section {
                 PhotosPicker(selection: $selectedPhoto, matching: .images) {
                     HStack(spacing: 14) {
-                        avatarPreview
+                        PersonaPhotoPreview(data: photoData, systemName: photoSystemName)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Photo")
                                 .foregroundStyle(.primary)
-                            Text(avatarData == nil ? "Choose a photo" : "Change photo")
+                            Text(photoTitle)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -147,26 +175,6 @@ struct PersonaEditorView: View {
         )) { } message: {
             Text(editorError ?? "Please try again.")
         }
-    }
-
-    private var avatarPreview: some View {
-        Group {
-            if let avatarData, let image = UIImage(data: avatarData) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: source?.avatarSystemName ?? "person.crop.circle.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(.secondary)
-                    .padding(14)
-            }
-        }
-        .frame(width: 56, height: 56)
-        .background(Color(.tertiarySystemFill), in: Circle())
-        .clipShape(Circle())
-        .accessibilityHidden(true)
     }
 
     private func loadPhoto() async {

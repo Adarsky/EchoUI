@@ -302,16 +302,19 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         variants: [String]? = nil,
         currentIndex: Int = 0,
         restorePersistedFailures: Bool = false,
+        messageFormatVersion: Int? = nil,
+        variantFailureData: Data? = nil,
         animatesSend: Bool = false,
         isGreeting: Bool = false
     ) {
         let initialVariantTexts = (variants?.isEmpty == false ? variants : [content]) ?? [content]
         let clampedIndex = max(0, min(currentIndex, initialVariantTexts.count - 1))
-        var restoredVariants = initialVariantTexts.map { storedValue in
-            let restored = ChatStoredVariant.restored(
-                from: storedValue,
-                migrateLegacyError: restorePersistedFailures && !isUser
-            )
+        var restoredVariants = ChatStoredVariant.restore(
+            texts: initialVariantTexts,
+            formatVersion: messageFormatVersion,
+            failureData: variantFailureData,
+            allowsLegacyEnvelope: restorePersistedFailures && !isUser
+        ).map { restored in
             return VariantStorage(rawContent: restored.content, failure: restored.failure)
         }
         var restoredIndex = clampedIndex
@@ -381,7 +384,7 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     
     @MainActor
     func replaceCurrentVariant(with text: String) {
-        guard variants.indices.contains(currentIndex) else { return }
+        guard !isStreaming, variants.indices.contains(currentIndex) else { return }
         variants[currentIndex] = VariantStorage(rawContent: text)
     }
 
@@ -420,30 +423,25 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     }
 
     @MainActor
-    func persistenceValues(includeVariants: Bool) -> (
-        text: String,
-        variants: [String]?,
-        currentVariantIndex: Int?
-    )? {
+    func persistenceValues(includeVariants: Bool) -> ChatMessagePersistenceValues? {
         let retainedIndices = variants.indices.filter { isUser || !variants[$0].isEmptyPlaceholder }
         guard !retainedIndices.isEmpty else { return nil }
 
         let selectedIndex = max(0, min(currentIndex, variants.count - 1))
         let persistedIndex = retainedIndices.firstIndex(of: selectedIndex)
             ?? retainedIndices.count - 1
-        let texts = retainedIndices.map { index in
+        let storedVariants = retainedIndices.map { index in
             let variant = variants[index]
             return ChatStoredVariant(
                 content: variant.displayContent,
                 failure: variant.failure
             )
-            .encodedValue
         }
 
-        return (
-            text: texts[persistedIndex],
-            variants: includeVariants && texts.count > 1 ? texts : nil,
-            currentVariantIndex: includeVariants && texts.count > 1 ? persistedIndex : nil
+        return ChatMessagePersistenceValues(
+            variants: storedVariants,
+            selectedIndex: persistedIndex,
+            includeVariants: includeVariants
         )
     }
 
@@ -451,20 +449,10 @@ final class ChatMessageModel: ObservableObject, Identifiable {
 
 enum TokenUsageEstimator {
     static func estimatedTokenCount(for message: ChatMessageEntity) -> Int {
-        let text = ChatStoredVariant.restored(
-            from: message.text,
-            migrateLegacyError: !message.isUser
-        )
-        .content
-        let textCount = estimatedTokenCount(for: text)
-        let variantCount = message.variants?.reduce(0) { result, storedValue in
-            let content = ChatStoredVariant.restored(
-                from: storedValue,
-                migrateLegacyError: !message.isUser
-            )
-            .content
-            return result + estimatedTokenCount(for: content)
-        } ?? 0
+        let textCount = estimatedTokenCount(for: message.selectedStoredVariant.content)
+        let variantCount = message.variants == nil ? 0 : message.storedVariants.reduce(0) {
+            $0 + estimatedTokenCount(for: $1.content)
+        }
         return textCount + variantCount
     }
 

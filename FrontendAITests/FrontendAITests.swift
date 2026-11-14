@@ -518,25 +518,25 @@ struct FrontendAITests {
         ).map(\.id) == [privateBot.id])
     }
 
-    @Test func serverSentEventParserAcceptsOptionalSpaceAndMultilineData() {
+    @Test func serverSentEventParserAcceptsOptionalSpaceAndMultilineData() throws {
         var parser = ServerSentEventParser()
 
-        #expect(parser.consume(line: ": keep-alive") == nil)
-        #expect(parser.consume(line: "data:{\"first\":1}") == "{\"first\":1}")
-        #expect(parser.consume(line: "") == nil)
-        #expect(parser.consume(line: "data: first") == nil)
-        #expect(parser.consume(line: "data:second") == nil)
-        #expect(parser.consume(line: "event: message") == nil)
-        #expect(parser.consume(line: "") == "first\nsecond")
+        #expect(try parser.consume(line: ": keep-alive") == nil)
+        #expect(try parser.consume(line: "data:{\"first\":1}") == "{\"first\":1}")
+        #expect(try parser.consume(line: "") == nil)
+        #expect(try parser.consume(line: "data: first") == nil)
+        #expect(try parser.consume(line: "data:second") == nil)
+        #expect(try parser.consume(line: "event: message") == nil)
+        #expect(try parser.consume(line: "") == "first\nsecond")
         #expect(parser.finish() == nil)
     }
 
-    @Test func serverSentEventParserStreamsJSONWithoutBlankSeparators() {
+    @Test func serverSentEventParserStreamsJSONWithoutBlankSeparators() throws {
         var parser = ServerSentEventParser()
 
-        #expect(parser.consume(line: "data:{\"chunk\":1}") == "{\"chunk\":1}")
-        #expect(parser.consume(line: "data: {\"chunk\":2}\r") == "{\"chunk\":2}")
-        #expect(parser.consume(line: "data: [DONE]") == "[DONE]")
+        #expect(try parser.consume(line: "data:{\"chunk\":1}") == "{\"chunk\":1}")
+        #expect(try parser.consume(line: "data: {\"chunk\":2}\r") == "{\"chunk\":2}")
+        #expect(try parser.consume(line: "data: [DONE]") == "[DONE]")
         #expect(parser.finish() == nil)
     }
 
@@ -658,10 +658,14 @@ struct FrontendAITests {
             from: StoreBackupManager.storeFileURLs(for: storeURL).map(StoreRecoveryFileSnapshot.init),
             snapshotLiveStore: true
         )
-        let importedBackup = try PortableStoreBackup.importBackupData(backupData)
-        defer { try? fileManager.removeItem(at: importedBackup.url) }
-
-        let importedStoreURL = importedBackup.url.appendingPathComponent("FrontendAI.store")
+        // This fixture is deliberately a generic SQLite database. Verify the live
+        // snapshot directly; importing unrelated schemas is rejected by the app.
+        let payload = try #require(try JSONSerialization.jsonObject(with: backupData) as? [String: Any])
+        let files = try #require(payload["files"] as? [[String: Any]])
+        let encoded = try #require(files.first?["data"] as? String)
+        let snapshotData = try #require(Data(base64Encoded: encoded))
+        let importedStoreURL = rootURL.appendingPathComponent("Snapshot.store")
+        try snapshotData.write(to: importedStoreURL)
         var importedDatabase: OpaquePointer?
         #expect(sqlite3_open_v2(importedStoreURL.path, &importedDatabase, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
         guard let importedDatabase else { return }

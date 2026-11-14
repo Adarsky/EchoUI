@@ -1,92 +1,46 @@
 import Foundation
 
-struct ChatStoredVariant: Equatable, Sendable {
+struct ChatStoredVariant: Equatable, Sendable, Codable {
     let content: String
     let failure: ChatReplyFailure?
 
-    var encodedValue: String {
-        guard let failure else { return content }
-
-        let envelope = FailureEnvelope(content: content, failure: failure)
-        guard let data = try? JSONEncoder().encode(envelope) else { return content }
-        return Self.envelopePrefix + data.base64EncodedString()
-    }
-
     var displayText: String {
         guard let failure else { return content }
-
         let visibleContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !visibleContent.isEmpty else { return failure.title }
-        return "\(visibleContent) — \(failure.title)"
+        return visibleContent.isEmpty ? failure.title : "\(visibleContent) — \(failure.title)"
     }
 
-    static func restored(
-        from storedValue: String,
-        migrateLegacyError: Bool
-    ) -> ChatStoredVariant {
-        if let decoded = decodedEnvelope(from: storedValue) {
-            return decoded
+    static func restore(
+        texts: [String],
+        formatVersion: Int?,
+        failureData: Data?,
+        allowsLegacyEnvelope: Bool
+    ) -> [ChatStoredVariant] {
+        if formatVersion == ChatMessagePersistenceValues.currentFormatVersion {
+            let failures = failureData.flatMap {
+                try? JSONDecoder().decode([ChatReplyFailure?].self, from: $0)
+            } ?? []
+            return texts.enumerated().map { index, text in
+                ChatStoredVariant(content: text, failure: failures.indices.contains(index) ? failures[index] : nil)
+            }
         }
-
-        if migrateLegacyError, let migrated = migratedLegacyError(from: storedValue) {
-            return migrated
+        return texts.map { text in
+            // Old plain "Error:" text is ambiguous. Preserve it verbatim instead
+            // of guessing whether a person or the app wrote the message.
+            if allowsLegacyEnvelope, formatVersion == nil || formatVersion == 1,
+               let legacy = decodedLegacyEnvelope(from: text) {
+                return legacy
+            }
+            return ChatStoredVariant(content: text, failure: nil)
         }
-
-        return ChatStoredVariant(content: storedValue, failure: nil)
     }
 
-    private struct FailureEnvelope: Codable {
-        let content: String
-        let failure: ChatReplyFailure
-    }
-
-    private static let envelopePrefix = "frontendai-internal://reply-failure/v1/"
-    private static let legacyWarningMarker = "⚠️ Error:"
-    private static let legacyPlainMarker = "Error:"
-
-    private static func decodedEnvelope(from storedValue: String) -> ChatStoredVariant? {
-        guard storedValue.hasPrefix(envelopePrefix) else { return nil }
-
-        let encodedPayload = storedValue.dropFirst(envelopePrefix.count)
-        guard
-            let data = Data(base64Encoded: String(encodedPayload)),
-            let envelope = try? JSONDecoder().decode(FailureEnvelope.self, from: data)
-        else {
-            return nil
-        }
-
-        return ChatStoredVariant(content: envelope.content, failure: envelope.failure)
-    }
-
-    private static func migratedLegacyError(from storedValue: String) -> ChatStoredVariant? {
-        let warningWindow = storedValue.suffix(256)
-        if let markerRange = warningWindow.range(of: legacyWarningMarker) {
-            let message = String(storedValue[markerRange.upperBound...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !message.isEmpty else { return nil }
-
-            let content = String(storedValue[..<markerRange.lowerBound])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return ChatStoredVariant(
-                content: content,
-                failure: ChatReplyFailure.classified(message: message)
-            )
-        }
-
-        guard
-            storedValue.hasPrefix(legacyPlainMarker),
-            storedValue.count <= 220
-        else {
-            return nil
-        }
-
-        let message = String(storedValue.dropFirst(legacyPlainMarker.count))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else { return nil }
-
-        return ChatStoredVariant(
-            content: "",
-            failure: ChatReplyFailure.classified(message: message)
-        )
+    private static func decodedLegacyEnvelope(from value: String) -> ChatStoredVariant? {
+        let prefix = "frontendai-internal://reply-failure/v1/"
+        guard value.hasPrefix(prefix),
+              let data = Data(base64Encoded: String(value.dropFirst(prefix.count))),
+              let decoded = try? JSONDecoder().decode(ChatStoredVariant.self, from: data),
+              decoded.failure != nil else { return nil }
+        return decoded
     }
 }

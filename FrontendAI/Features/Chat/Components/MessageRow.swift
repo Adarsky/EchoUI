@@ -83,6 +83,7 @@ struct MessageRow: View {
                             } label: {
                                 Label("Edit", systemImage: "pencil")
                             }
+                            .disabled(isGenerating || msg.isStreaming)
 
                             if !msg.isUser, let onBranch {
                                 Button {
@@ -158,6 +159,7 @@ struct MessageRow: View {
                 isUser: session.isUser,
                 botName: botName,
                 onSave: { newText in
+                    guard !isGenerating, !msg.isStreaming else { return }
                     msg.replaceCurrentVariant(with: newText)
                     onEdit(msg.id)
                 }

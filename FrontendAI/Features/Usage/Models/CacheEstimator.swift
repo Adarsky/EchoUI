@@ -11,6 +11,7 @@ enum CacheEstimator {
     private static func estimatedByteCount(for message: ChatMessageEntity) -> Int {
         var byteCount = 64
         byteCount += message.text.utf8.count
+        byteCount += message.variantFailureData?.count ?? 0
         byteCount += MemoryLayout<UUID>.size
         byteCount += MemoryLayout<Int>.size
         byteCount += MemoryLayout<Bool>.size

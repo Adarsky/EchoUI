@@ -1,6 +1,7 @@
 import Foundation
 import SwiftData
 
+@MainActor
 @Observable
 class PersonaManager {
     private static let storageKey = "activePersonaID"

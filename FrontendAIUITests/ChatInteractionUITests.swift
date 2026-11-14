@@ -73,6 +73,31 @@ final class ChatInteractionUITests: XCTestCase {
     }
 
     @MainActor
+    func testEditIsDisabledWhileAReplyIsBeingGenerated() {
+        let app = launchManualChat()
+        app.buttons["streaming.send"].tap()
+        app.buttons["streaming.reply"].tap()
+        let prompt = app.staticTexts["Show me streaming Markdown."]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+
+        prompt.press(forDuration: 1)
+        let edit = app.buttons["Edit"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertFalse(edit.isEnabled)
+        // Copy dismisses the menu without changing the message or stream.
+        app.buttons["Copy"].tap()
+        XCTAssertFalse(app.textViews["message-editor.text"].exists)
+
+        app.buttons["streaming.finish"].tap()
+        prompt.press(forDuration: 1)
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(edit.isEnabled)
+        edit.tap()
+        XCTAssertTrue(app.textViews["message-editor.text"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textViews["message-editor.text"].value as? String, "Show me streaming Markdown.")
+    }
+
+    @MainActor
     func testScrollDownButtonReturnsToLatestMessageAndHides() {
         let app = launchManualChat(longHistory: true)
         let button = app.buttons["chat.scroll-to-bottom"]

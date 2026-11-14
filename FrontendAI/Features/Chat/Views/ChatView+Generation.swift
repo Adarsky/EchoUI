@@ -22,7 +22,7 @@ extension ChatView {
         }
 
         func sendMessage() {
-            guard generationTask == nil, !isGenerating else { return }
+            guard generationTask == nil, !isGenerating, !isLoadingHistory, !historyLoadFailed, canAccessCurrentChat else { return }
             guard let server = apiManager.selectedServer else {
                 showMissingAPIAlert = true; return
             }
@@ -81,7 +81,7 @@ extension ChatView {
 
         @MainActor
         func regenerateMessage(for message: ChatMessageModel) {
-            guard generationTask == nil, !isGenerating, !message.isGreeting else { return }
+            guard generationTask == nil, !isGenerating, !isLoadingHistory, !historyLoadFailed, canAccessCurrentChat, !message.isGreeting else { return }
             guard let server = apiManager.selectedServer else {
                 showMissingAPIAlert = true; return
             }

@@ -34,6 +34,9 @@ struct MarkdownUITestHost: View {
                     .accessibilityIdentifier("markdown.append")
                 if !testsLinks {
                     Button("Open italic") {
+                        // Reset the synthetic stream before replacing its sample text.
+                        // Production editing remains disabled while a reply streams.
+                        message.setStreaming(false)
                         message.replaceCurrentVariant(with: "*Italic before closing")
                         message.setStreaming(true)
                     }

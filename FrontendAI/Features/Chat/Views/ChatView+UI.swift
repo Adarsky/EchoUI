@@ -172,6 +172,7 @@ extension ChatView {
     }
 
     func performStartNewChat(persona: PersonaModel? = nil, hasPersonaOverride: Bool = false) {
+        guard !isLoadingHistory, !historyLoadFailed, canAccessCurrentChat else { return }
         if isGenerating {
             stopGeneration()
         }

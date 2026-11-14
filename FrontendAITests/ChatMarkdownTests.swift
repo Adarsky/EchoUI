@@ -168,6 +168,7 @@ struct ChatMarkdownTests {
         #expect(message.markdownBlocks.isEmpty)
         message.appendChunk("## Variant", to: 1)
         #expect(message.markdownBlocks[0].kind == .header(level: 2))
+        message.setStreaming(false)
         message.replaceCurrentVariant(with: "### Edited")
         #expect(message.markdownBlocks[0].kind == .header(level: 3))
         message.switchVariant(offset: -1)

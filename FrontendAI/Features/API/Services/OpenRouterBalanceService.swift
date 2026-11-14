@@ -67,7 +67,10 @@ enum OpenRouterBalanceService {
         request.applyOpenRouterAttributionHeaders()
 
         let session = TLSSessionFactory.makeSession(policy: tlsPolicy)
-        let (data, response) = try await session.data(for: request)
+        defer { session.invalidateAndCancel() }
+        let (data, response) = try await APIResponseReader.data(
+            for: request, session: session, maximumByteCount: 256 * 1_024
+        )
         guard let httpResponse = response as? HTTPURLResponse else {
             throw OpenRouterBalanceServiceError.invalidResponse
         }

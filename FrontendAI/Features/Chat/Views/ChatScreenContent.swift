@@ -256,6 +256,7 @@ private struct ChatMessageStack: View {
                 ChatBranchUI(date: branch.date, action: openParentChat)
             }
             ForEach(rows) { row in
+                let rowID = row.id
                 MessageRow(
                     msg: row.message,
                     availableWidth: availableWidth,
@@ -269,7 +270,7 @@ private struct ChatMessageStack: View {
                 .id(row.id)
                 .onGeometryChange(for: CGFloat?.self) { geometry in
                     // Measure only the replacement; ignore subpixel layout noise.
-                    guard measuringTarget == row.id, geometry.size.height > 0 else { return nil }
+                    guard measuringTarget == rowID, geometry.size.height > 0 else { return nil }
                     return geometry.frame(in: .named("chat.message-content")).minY.rounded()
                 } action: { top in
                     if let top { onMeasuredTarget(row.id, top) }

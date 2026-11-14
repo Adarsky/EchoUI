@@ -9,9 +9,16 @@ struct ChatHistoryListView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(PrivateChatAccess.self) private var privateChatAccess: PrivateChatAccess?
+    @Query private var folders: [ChatFolder]
 
     @State private var histories: [ChatHistory] = []
     @State private var expandedHistoryIDs: Set<UUID> = []
+    @State private var operationError: String?
+
+    private var canAccessHistory: Bool {
+        PrivateChatVisibility.canAccess(botID: botID, folders: folders, isUnlocked: privateChatAccess?.isUnlocked == true)
+    }
 
     private enum HistoryBucket: String, CaseIterable, Identifiable {
         case last3Days = "Last 3 Days"
@@ -40,7 +47,7 @@ struct ChatHistoryListView: View {
 
     var body: some View {
         List {
-            if !histories.isEmpty {
+            if canAccessHistory, !histories.isEmpty {
                 Section {
                     Text("\(botName) · \(histories.count) \(histories.count == 1 ? "conversation" : "conversations")")
                         .font(.subheadline)
@@ -49,7 +56,7 @@ struct ChatHistoryListView: View {
                 }
             }
 
-            ForEach(sectionedHistories) { section in
+            ForEach(canAccessHistory ? sectionedHistories : []) { section in
                 Section {
                     ForEach(historyTreeEntries(startingWith: section.items)) { entry in
                         ChatHistoryRowView(
@@ -59,6 +66,7 @@ struct ChatHistoryListView: View {
                             directBranchCount: entry.directBranchCount,
                             isExpanded: isExpanded(entry.history),
                             onSelect: {
+                                guard canAccessHistory else { return }
                                 if let onSelectHistory {
                                     onSelectHistory(entry.history)
                                 } else {
@@ -91,7 +99,10 @@ struct ChatHistoryListView: View {
         .listStyle(.plain)
         .listSectionSpacing(8)
         .overlay {
-            if histories.isEmpty {
+            if !canAccessHistory {
+                ContentUnavailableView("Private Chat Locked", systemImage: "lock",
+                                       description: Text("Unlock the Private folder to view this history."))
+            } else if histories.isEmpty {
                 ContentUnavailableView(
                     "No Conversations Yet",
                     systemImage: "clock",
@@ -102,10 +113,20 @@ struct ChatHistoryListView: View {
         .navigationTitle("History")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: loadHistory)
+        .onChange(of: canAccessHistory) { _, allowed in
+            if allowed { loadHistory() }
+            else { histories = []; expandedHistoryIDs = [] }
+        }
+        .alert("Could Not Update History", isPresented: Binding(
+            get: { operationError != nil }, set: { if !$0 { operationError = nil } }
+        )) { Button("OK", role: .cancel) { operationError = nil } }
+        message: { Text(operationError ?? "Please try again.") }
     }
 
     private func loadHistory() {
+        guard canAccessHistory else { histories = []; return }
         Task {
+            guard canAccessHistory else { return }
             do {
                 let descriptor = FetchDescriptor<ChatHistory>(
                     predicate: #Predicate { $0.botID == botID },
@@ -113,9 +134,8 @@ struct ChatHistoryListView: View {
                 )
                 let fetched = try modelContext.fetch(descriptor)
                 histories = fetched.sorted { displayDate(for: $0) > displayDate(for: $1) }
-                print("Loaded \(histories.count) histories")
             } catch {
-                print("❌ Failed to load histories: \(error)")
+                operationError = "The saved histories could not be loaded. Please try again."
             }
         }
     }
@@ -241,12 +261,12 @@ struct ChatHistoryListView: View {
     }
 
     private func deleteHistory(_ history: ChatHistory) {
-        ChatHistoryPersistence.delete(history, context: modelContext)
+        guard canAccessHistory else { return }
         do {
-            try modelContext.save()
+            try ChatHistoryPersistence.deleteAndSave(history, context: modelContext)
             loadHistory()
         } catch {
-            print("Error saving model context after deletion: \(error)")
+            operationError = "The conversation could not be deleted. Your history has been restored. Please try again."
         }
     }
     

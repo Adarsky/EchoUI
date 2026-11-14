@@ -93,6 +93,9 @@ class ChatMessageEntity: Identifiable {
     var currentVariantIndex: Int?
     // Nil identifies older histories that predate explicit greeting metadata.
     var isGreeting: Bool?
+    // Nil denotes the old text/envelope format. Version 2 keeps errors separate.
+    var messageFormatVersion: Int?
+    var variantFailureData: Data?
 
     init(
         id: UUID = UUID(),
@@ -102,7 +105,9 @@ class ChatMessageEntity: Identifiable {
         timestamp: Date? = nil,
         variants: [String]? = nil,
         currentVariantIndex: Int? = nil,
-        isGreeting: Bool? = nil
+        isGreeting: Bool? = nil,
+        messageFormatVersion: Int? = nil,
+        variantFailureData: Data? = nil
     ) {
         self.id = id
         self.text = text
@@ -112,27 +117,70 @@ class ChatMessageEntity: Identifiable {
         self.variants = variants
         self.currentVariantIndex = currentVariantIndex
         self.isGreeting = isGreeting
+        self.messageFormatVersion = messageFormatVersion
+        self.variantFailureData = variantFailureData
     }
 
     func isGreetingMessage(matching greeting: String) -> Bool {
         guard !isUser else { return false }
         if let isGreeting { return isGreeting }
         guard index == 0 else { return false }
-        let original = ChatStoredVariant.restored(from: variants?.first ?? text, migrateLegacyError: true)
+        guard let original = storedVariants.first else { return false }
         return original.failure == nil &&
             CharacterTextFormatting.normalized(original.content) == CharacterTextFormatting.normalized(greeting)
     }
 
     var displayText: String {
-        ChatStoredVariant.restored(
-            from: text,
-            migrateLegacyError: !isUser
+        selectedStoredVariant.displayText
+    }
+
+    var storedVariants: [ChatStoredVariant] {
+        ChatStoredVariant.restore(
+            texts: variants?.isEmpty == false ? (variants ?? [text]) : [text],
+            formatVersion: messageFormatVersion,
+            failureData: variantFailureData,
+            allowsLegacyEnvelope: !isUser
         )
-        .displayText
+    }
+
+    var selectedStoredVariant: ChatStoredVariant {
+        let storedText = ChatStoredVariant.restore(texts: [text], formatVersion: messageFormatVersion,
+                                                   failureData: nil, allowsLegacyEnvelope: !isUser)[0]
+        guard messageFormatVersion == ChatMessagePersistenceValues.currentFormatVersion else { return storedText }
+        let values = storedVariants
+        let index = min(max(0, currentVariantIndex ?? 0), values.count - 1)
+        return ChatStoredVariant(content: text, failure: values[index].failure)
     }
 }
 
 enum ChatHistoryPersistence {
+    @MainActor
+    static func deleteAndSave(
+        _ history: ChatHistory,
+        context: ModelContext,
+        saveContext: (ModelContext) throws -> Void = { try $0.save() }
+    ) throws {
+        let children = try context.fetch(FetchDescriptor<ChatHistory>()).filter {
+            history.historyID != nil && $0.parentHistoryID == history.historyID
+        }
+        let childStates = children.map { ($0, $0.parentHistoryID, $0.branchedAt, $0.branchPointMessageID) }
+        let originalMessages = history.messages
+        do {
+            delete(history, context: context)
+            try saveContext(context)
+        } catch {
+            context.rollback()
+            // Registered relationships can remain cached after a failed save.
+            history.messages = originalMessages
+            for (child, parentID, branchedAt, branchPointID) in childStates {
+                child.parentHistoryID = parentID
+                child.branchedAt = branchedAt
+                child.branchPointMessageID = branchPointID
+            }
+            throw error
+        }
+    }
+
     @MainActor
     static func createBranch(
         from parent: ChatHistory,
@@ -155,7 +203,9 @@ enum ChatHistoryPersistence {
                 timestamp: message.timestamp,
                 variants: message.variants,
                 currentVariantIndex: message.currentVariantIndex,
-                isGreeting: message.isGreeting
+                isGreeting: message.isGreeting,
+                messageFormatVersion: message.messageFormatVersion,
+                variantFailureData: message.variantFailureData
             )
         }
 
