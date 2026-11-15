@@ -286,8 +286,10 @@ enum StoreRecoveryManager {
         ).url
     }
 
-    static func recoverySnapshot() -> StoreRecoverySnapshot {
-        let storeURL = defaultStoreURL()
+    static func recoverySnapshot(
+        storeURL: URL = defaultStoreURL(),
+        defaults: UserDefaults = .standard
+    ) -> StoreRecoverySnapshot {
         let fileManager = FileManager.default
 
         let activeFiles = StoreBackupManager.storeFileURLs(for: storeURL)
@@ -310,9 +312,10 @@ enum StoreRecoveryManager {
         return StoreRecoverySnapshot(
             activeFiles: activeFiles,
             backupDirectories: backupDirectories.sorted { lhs, rhs in
-                lhs.modifiedAt > rhs.modifiedAt
+                if lhs.modifiedAt == rhs.modifiedAt { return lhs.name > rhs.name }
+                return lhs.modifiedAt > rhs.modifiedAt
             },
-            pendingRestoreBackupName: UserDefaults.standard.string(forKey: pendingRestoreBackupNameKey)
+            pendingRestoreBackupName: defaults.string(forKey: pendingRestoreBackupNameKey)
         )
     }
 

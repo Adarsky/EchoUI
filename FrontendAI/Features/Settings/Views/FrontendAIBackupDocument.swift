@@ -1,26 +1,22 @@
-import SwiftUI
+import CoreTransferable
+import Foundation
 import UniformTypeIdentifiers
 
 extension UTType {
-    static let frontendAIBackup = UTType(exportedAs: "app.echo-ui.frontendai.backup")
+    static let frontendAIBackup = UTType(exportedAs: "app.echo-ui.frontendai.backup", conformingTo: .data)
 }
 
-struct FrontendAIBackupDocument: FileDocument {
-    static var readableContentTypes: [UTType] {
-        [.frontendAIBackup, .data]
+/// The exporter copies a protected file instead of materializing a base64 archive.
+struct FrontendAIBackupDocument: Transferable, Sendable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .frontendAIBackup) { document in
+            SentTransferredFile(document.url, allowAccessingOriginalFile: false)
+        }
     }
 
-    var data: Data
-
-    init(data: Data = Data()) {
-        self.data = data
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        data = configuration.file.regularFileContents ?? Data()
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
+    func removeTemporaryFile() {
+        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
 }

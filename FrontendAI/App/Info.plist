@@ -50,5 +50,25 @@
 	</dict>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID is used to unlock the Private chat folder.</string>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>app.echo-ui.frontendai.backup</string>
+			<key>UTTypeDescription</key>
+			<string>EchoUI Backup</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>frontendai-backup</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

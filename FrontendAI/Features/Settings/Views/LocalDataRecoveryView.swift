@@ -7,13 +7,16 @@ struct LocalDataRecoveryView: View {
     @State private var operationID: UUID?
     @State private var snapshot = StoreRecoverySnapshot(activeFiles: [], backupDirectories: [], pendingRestoreBackupName: nil)
     @State private var backupPendingRestore: StoreBackupSnapshot?
-    @State private var exportDocument = FrontendAIBackupDocument()
+    @State private var exportDocument: FrontendAIBackupDocument?
     @State private var exportFileName = PortableStoreBackup.defaultFileName()
     @State private var recoveryMessage: StoreRecoveryMessage?
     @State private var isShowingRestoreConfirmation = false
     @State private var isShowingRestartNotice = false
     @State private var isShowingExporter = false
     @State private var isShowingImporter = false
+    @State private var cleanupPlan: StoreBackupCleanupPlan?
+    @State private var isShowingCleanupConfirmation = false
+    @State private var operationLabel = "Preparing backup…"
 
     var body: some View {
         List {
@@ -54,6 +57,32 @@ struct LocalDataRecoveryView: View {
                 }
             }
 
+            if !snapshot.backupDirectories.isEmpty {
+                Section {
+                    LabeledContent("Saved Backups", value: "\(snapshot.backupDirectories.count)")
+                    LabeledContent("Backup Storage", value: Self.byteString(backupStorageByteCount))
+                    Button("Clean Up Older Backups", systemImage: "trash", role: .destructive) {
+                        prepareCleanup()
+                    }
+                    .disabled(snapshot.backupDirectories.count < 2)
+                    .confirmationDialog(
+                        "Delete \(cleanupPlan?.backups.count ?? 0) older backups?",
+                        isPresented: $isShowingCleanupConfirmation,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Delete Older Backups", role: .destructive, action: deleteOlderBackups)
+                    } message: {
+                        if let cleanupPlan {
+                            Text("Free \(Self.byteString(cleanupPlan.totalByteCount)). Keep the newest verified backup and any backup scheduled for restore. Current chats stay on this device. Deleted backups cannot be recovered.")
+                        }
+                    }
+                } header: {
+                    Text("Backup Storage")
+                } footer: {
+                    Text("Cleanup keeps a verified recovery copy. Export any older versions you want to keep before deleting them.")
+                }
+            }
+
             Section("Backups") {
                 if snapshot.backupDirectories.isEmpty {
                     ContentUnavailableView(
@@ -63,45 +92,19 @@ struct LocalDataRecoveryView: View {
                     )
                 } else {
                     ForEach(snapshot.backupDirectories) { backup in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(backup.name)
-                                        .font(.headline)
-                                        .lineLimit(2)
-                                    Text(backup.modifiedAt, style: .date)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Text(Self.byteString(backup.totalByteCount))
-                                    .font(.subheadline.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            ForEach(backup.files) { file in
-                                StoreRecoveryFileRow(file: file)
-                                    .font(.caption)
-                            }
-
-                            Button {
+                        StoreRecoveryBackupRow(
+                            backup: backup,
+                            isScheduledForRestore: snapshot.pendingRestoreBackupName == backup.name,
+                            isLastBackup: snapshot.backupDirectories.count == 1,
+                            restore: {
                                 backupPendingRestore = backup
                                 isShowingRestoreConfirmation = true
-                            } label: {
-                                Label("Restore This Backup", systemImage: "arrow.clockwise")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-
-                            Button {
+                            },
+                            export: {
                                 exportFiles(backup.files, prefix: backup.name)
-                            } label: {
-                                Label("Export This Backup", systemImage: "square.and.arrow.up")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                        .padding(.vertical, 4)
+                            },
+                            delete: { deleteBackup(backup) }
+                        )
                     }
                 }
             }
@@ -119,7 +122,7 @@ struct LocalDataRecoveryView: View {
         .disabled(operationID != nil)
         .overlay {
             if operationID != nil {
-                ProgressView("Preparing backup…")
+                ProgressView(operationLabel)
                     .padding(20)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
@@ -128,11 +131,11 @@ struct LocalDataRecoveryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .fileExporter(
             isPresented: $isShowingExporter,
-            document: exportDocument,
-            contentType: .frontendAIBackup,
+            item: exportDocument,
+            contentTypes: [.frontendAIBackup],
             defaultFilename: exportFileName
         ) { result in
-            exportDocument = FrontendAIBackupDocument()
+            clearExportDocument()
             backupAccess.lock()
             guard scenePhase != .background else { return }
             switch result {
@@ -147,6 +150,9 @@ struct LocalDataRecoveryView: View {
                     message: error.localizedDescription
                 )
             }
+        } onCancellation: {
+            clearExportDocument()
+            backupAccess.lock()
         }
         .fileImporter(
             isPresented: $isShowingImporter,
@@ -191,14 +197,26 @@ struct LocalDataRecoveryView: View {
         backupAccess.lock()
         isShowingExporter = false
         isShowingImporter = false
-        exportDocument = FrontendAIBackupDocument()
+        clearExportDocument()
         isShowingRestoreConfirmation = false
         backupPendingRestore = nil
+        isShowingCleanupConfirmation = false
+        cleanupPlan = nil
     }
 
-    private func performOperation(_ title: String, operation: @escaping @MainActor () async throws -> Void) {
+    private func clearExportDocument() {
+        exportDocument?.removeTemporaryFile()
+        exportDocument = nil
+    }
+
+    private func performOperation(
+        _ title: String,
+        progress: String = "Preparing backup…",
+        operation: @escaping @MainActor () async throws -> Void
+    ) {
         guard operationID == nil, scenePhase != .background else { return }
         let id = UUID()
+        operationLabel = progress
         operationID = id
         operationTask = Task { @MainActor in
             defer {
@@ -231,10 +249,13 @@ struct LocalDataRecoveryView: View {
     ) {
         performOperation("Export Failed") {
             guard try await backupAccess.authorizeBackupAccess() else { return }
-            let data = try await StoreBackupWorker.shared.export(files: files, snapshotLiveStore: snapshotLiveStore)
-            try Task.checkCancellation()
-            guard backupAccess.isUnlocked, scenePhase != .background else { return }
-            exportDocument = FrontendAIBackupDocument(data: data)
+            let document = try await StoreBackupWorker.shared.export(files: files, snapshotLiveStore: snapshotLiveStore)
+            guard !Task.isCancelled, backupAccess.isUnlocked, scenePhase != .background else {
+                document.removeTemporaryFile()
+                return
+            }
+            clearExportDocument()
+            exportDocument = document
             exportFileName = PortableStoreBackup.defaultFileName(prefix: prefix)
             isShowingExporter = true
         }
@@ -269,31 +290,64 @@ struct LocalDataRecoveryView: View {
     private static func byteString(_ byteCount: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .file)
     }
+
+    private var backupStorageByteCount: Int64 {
+        snapshot.backupDirectories.reduce(0) { $0 + $1.totalByteCount }
+    }
+
+    private func prepareCleanup() {
+        performOperation("Could Not Prepare Cleanup", progress: "Checking recovery copies…") {
+            let plan = try await StoreBackupWorker.shared.prepareCleanup()
+            try Task.checkCancellation()
+            guard !plan.backups.isEmpty else {
+                recoveryMessage = StoreRecoveryMessage(
+                    title: "No Older Backups to Delete",
+                    message: "The remaining copies are kept for recovery or a scheduled restore."
+                )
+                return
+            }
+            cleanupPlan = plan
+            isShowingCleanupConfirmation = true
+        }
+    }
+
+    private func deleteOlderBackups() {
+        guard let cleanupPlan else { return }
+        self.cleanupPlan = nil
+        performOperation("Could Not Delete Backups", progress: "Cleaning up backups…") {
+            do {
+                try await StoreBackupWorker.shared.executeCleanup(cleanupPlan)
+            } catch {
+                snapshot = await StoreBackupWorker.shared.snapshot()
+                throw error
+            }
+            snapshot = await StoreBackupWorker.shared.snapshot()
+            try Task.checkCancellation()
+            recoveryMessage = StoreRecoveryMessage(
+                title: "Backups Deleted",
+                message: "Deleted \(cleanupPlan.backups.count) older backups (\(Self.byteString(cleanupPlan.totalByteCount))). Current chats and the retained recovery copies are unchanged."
+            )
+        }
+    }
+
+    private func deleteBackup(_ backup: StoreBackupSnapshot) {
+        performOperation("Could Not Delete Backup", progress: "Deleting backup…") {
+            do {
+                try await StoreBackupWorker.shared.deleteBackup(backup)
+            } catch {
+                snapshot = await StoreBackupWorker.shared.snapshot()
+                throw error
+            }
+            snapshot = await StoreBackupWorker.shared.snapshot()
+            try Task.checkCancellation()
+        }
+    }
 }
 
 private struct StoreRecoveryMessage: Identifiable {
     let id = UUID()
     let title: String
     let message: String
-}
-
-private struct StoreRecoveryFileRow: View {
-    let file: StoreRecoveryFileSnapshot
-
-    var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(file.name)
-                    .lineLimit(1)
-                Text(file.modifiedAt, style: .time)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Text(ByteCountFormatter.string(fromByteCount: file.byteCount, countStyle: .file))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-        }
-    }
 }
 
 #Preview {

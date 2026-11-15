@@ -498,7 +498,7 @@ struct MainPage: View {
                 Button {
                     botForFolderAssignment = bot
                 } label: {
-                    Label("Folders", systemImage: "folder")
+                    Label("Chat Folders", systemImage: "folder")
                 }
                 .tint(.blue)
             }
@@ -523,7 +523,7 @@ struct MainPage: View {
                 Button {
                     botForFolderAssignment = bot
                 } label: {
-                    Label("Folders", systemImage: "folder")
+                    Label("Chat Folders", systemImage: "folder")
                 }
             }
         }

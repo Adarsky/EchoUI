@@ -9,21 +9,33 @@ actor StoreBackupWorker {
         StoreRecoveryManager.recoverySnapshot()
     }
 
-    func export(files: [StoreRecoveryFileSnapshot], snapshotLiveStore: Bool) throws -> Data {
+    func export(files: [StoreRecoveryFileSnapshot], snapshotLiveStore: Bool) throws -> FrontendAIBackupDocument {
         try Task.checkCancellation()
-        return try PortableStoreBackup.makeBackupData(from: files, snapshotLiveStore: snapshotLiveStore)
+        return FrontendAIBackupDocument(url: try PortableStoreBackup.makeBackupFile(from: files, snapshotLiveStore: snapshotLiveStore))
     }
 
     func importFile(at url: URL) throws -> StoreBackupSnapshot {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         try Task.checkCancellation()
-        return try PortableStoreBackup.importBackupData(PortableStoreBackup.readImportData(from: url))
+        return try PortableStoreBackup.importBackupFile(at: url)
     }
 
     func validate(_ backup: StoreBackupSnapshot) throws {
         try Task.checkCancellation()
         try StoreBackupValidation.validate(backup.url.appendingPathComponent("FrontendAI.store"))
         try Task.checkCancellation()
+    }
+
+    func prepareCleanup() throws -> StoreBackupCleanupPlan {
+        try StoreBackupCleanup.makePlan()
+    }
+
+    func executeCleanup(_ plan: StoreBackupCleanupPlan) throws {
+        try StoreBackupCleanup.execute(plan)
+    }
+
+    func deleteBackup(_ backup: StoreBackupSnapshot) throws {
+        try StoreBackupCleanup.delete(backup)
     }
 }

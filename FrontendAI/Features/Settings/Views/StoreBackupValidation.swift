@@ -16,18 +16,24 @@ enum StoreBackupValidation {
             guard fileManager.fileExists(atPath: storeURL.path) else { throw PortableStoreBackupError.noStoreFile }
             let originals = StoreBackupManager.storeFileURLs(for: storeURL)
             let destinations = StoreBackupManager.storeFileURLs(for: candidate)
+            var remainingBytes = PortableStoreBackup.maximumStoreByteCount
             for (source, destination) in zip(originals, destinations) where fileManager.fileExists(atPath: source.path) {
                 try Task.checkCancellation()
-                try fileManager.copyItem(at: source, to: destination)
+                remainingBytes -= try PortableStoreBackup.copyBoundedFile(
+                    from: source, to: destination, maximumByteCount: remainingBytes
+                )
             }
             try checkIntegrity(at: candidate)
             try checkSchemaAndMigrate(at: candidate)
             // Produce one self-contained file, including any additive migration in its WAL.
-            let snapshot = try SQLiteStoreSnapshot.makeSnapshotData(from: candidate, maximumByteCount: 96 * 1_024 * 1_024)
+            let snapshot = directory.appendingPathComponent("Validated.store")
+            try SQLiteStoreSnapshot.writeSnapshot(
+                from: candidate, to: snapshot, maximumByteCount: PortableStoreBackup.maximumStoreByteCount
+            )
             for file in destinations where fileManager.fileExists(atPath: file.path) {
                 try fileManager.removeItem(at: file)
             }
-            try snapshot.write(to: candidate, options: [.atomic, .completeFileProtection])
+            try fileManager.moveItem(at: snapshot, to: candidate)
             return candidate
         } catch {
             try? fileManager.removeItem(at: directory)

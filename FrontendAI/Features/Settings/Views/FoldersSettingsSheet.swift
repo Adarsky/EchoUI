@@ -67,7 +67,7 @@ struct FoldersSettingsSheet: View {
                     Label("Create new folder", systemImage: "plus")
                 }
             } header: {
-                Text("Folders")
+                Text("Chat Folders")
             } footer: {
                 Text("Folders appear as tabs above the chat list and filter which chats are shown.")
             }
@@ -153,7 +153,6 @@ struct FoldersSettingsSheet: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .buttonStyle(.plain)
     }
 
     private func folderCount(_ folder: ChatFolder?) -> Int {
@@ -297,7 +296,7 @@ struct ChatFolderAssignmentSheet: View {
                     }
                 }
             }
-            .navigationTitle("Folders")
+            .navigationTitle("Chat Folders")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

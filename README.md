@@ -116,6 +116,17 @@ EchoUI can stream chat responses, load model lists, use optional Bearer token au
 - API server management with model loading, status checks, OpenRouter search, balance display, and custom TLS support.
 - Local data storage with cache controls, recovery handling, usage charts, token estimates, and character statistics.
 
+## Local Backups
+
+Open **Settings > Local Data Recovery** to export the active data store, import a backup, or manage saved recovery copies.
+
+- **Export Active Store** saves a consistent copy, including committed changes in the database journal. Export and restore require device authentication.
+- **Clean Up Older Backups** previews the number of copies and space to free. It keeps the newest backup that passes integrity and app compatibility checks, any newer copies, and any backup scheduled for restoration. Deletion requires confirmation and does not change the active chats.
+- **Delete This Backup** removes one confirmed copy only when another verified recovery copy remains. A backup scheduled for restoration cannot be deleted.
+- Imports and restores retain local recovery copies; launching the app does not create a new backup. Cleanup is manual, so old versions are never silently discarded.
+
+New exports use a self-contained, file-backed SQLite snapshot with the `.frontendai-backup` extension and support stores up to 1 GiB. Import these files with this version of EchoUI or later; older builds only understand the original JSON format. Existing JSON backups remain importable with their original size limits (128 MiB archive / 96 MiB decoded). Exported files contain private conversations too, so keep them in a private location.
+
 ## Project Layout
 
 - `FrontendAI/App`: SwiftUI app entry point and app configuration.
