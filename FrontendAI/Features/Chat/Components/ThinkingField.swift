@@ -72,11 +72,6 @@ private struct ThinkingReasoningSheet: View {
                     fadesStreamingText: chatAppearance.messageTextFadeInEnabled
                 )
             }
-            .background {
-                if msg.isThinkingInProgress, let start = msg.streamingStartedAt {
-                    ThinkingASCIIBackground(startedAt: start)
-                }
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, 20)
