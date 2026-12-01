@@ -35,7 +35,7 @@ struct ChatHeaderBar: View {
             Image(systemName: bot.avatarSystemName)
                 .resizable()
                 .scaledToFit()
-                .frame(width: 24, height: 24)
+                .frame(width: 26, height: 26)
                 .foregroundStyle(.primary)
         }
     }
