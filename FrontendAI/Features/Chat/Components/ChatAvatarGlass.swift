@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ChatAvatarGlass: ViewModifier {
+    static let photoDiameter: CGFloat = 32
+
     let isGenerating: Bool
     let hasPhoto: Bool
 

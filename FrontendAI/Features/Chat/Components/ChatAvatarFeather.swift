@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatAvatarFeather: ViewModifier {
     let shape: ChatAvatarGlassShape
+    @Environment(\.pixelLength) private var pixelLength
 
     func body(content: Content) -> some View {
         let stops = (0...32).map { index in
@@ -10,22 +11,18 @@ struct ChatAvatarFeather: ViewModifier {
             let opacity = min(1, max(0, expansion / 2.4))
             return Gradient.Stop(color: .white.opacity(opacity), location: turn)
         }
-        let edge = AngularGradient(stops: stops, center: .center)
-            .mask {
-                RadialGradient(colors: [.clear, .white], center: .center,
-                               startRadius: 10, endRadius: 16)
-            }
-
-        // Crossfade the feathered pixels into the sharp photo only along the expanding rim.
-        ZStack {
+        // Keep even the antialiased edge of the photo clear of the feather.
+        let clearRadius = ChatAvatarGlass.photoDiameter / 2 + pixelLength
+        content.background {
             content
-                .overlay { edge.blendMode(.destinationOut) }
-                .compositingGroup()
-            content
+                .scaleEffect(1.08)
                 .blur(radius: 2)
-                .mask { edge }
-                .blendMode(.plusLighter)
+                .mask { AngularGradient(stops: stops, center: .center) }
+                .mask {
+                    RadialGradient(colors: [.clear, .white], center: .center,
+                                   startRadius: clearRadius, endRadius: clearRadius + 1)
+                }
+                .clipShape(shape)
         }
-        .compositingGroup()
     }
 }

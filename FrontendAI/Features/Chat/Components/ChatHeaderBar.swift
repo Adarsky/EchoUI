@@ -32,7 +32,7 @@ struct ChatHeaderBar: View {
             Image(uiImage: photo)
                 .resizable()
                 .scaledToFill()
-                .frame(width: 32, height: 32)
+                .frame(width: ChatAvatarGlass.photoDiameter, height: ChatAvatarGlass.photoDiameter)
                 .clipShape(.circle)
         } else {
             Image(systemName: bot.avatarSystemName)
