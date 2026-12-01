@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatAvatarGlass: ViewModifier {
     let isGenerating: Bool
+    let hasPhoto: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -12,8 +13,15 @@ struct ChatAvatarGlass: ViewModifier {
         content
             .frame(width: 44, height: 44)
             .keyframeAnimator(initialValue: 0.0, repeating: animates) { avatar, phase in
-                let progress = animates ? phase : stillPhase
-                avatar.glassEffect(.regular.interactive(), in: ChatAvatarGlassShape(progress: progress))
+                let shape = ChatAvatarGlassShape(progress: animates ? phase : stillPhase)
+                Group {
+                    if animates && hasPhoto {
+                        avatar.modifier(ChatAvatarFeather(shape: shape))
+                    } else {
+                        avatar
+                    }
+                }
+                .glassEffect(.regular.interactive(), in: shape)
             } keyframes: { _ in
                 LinearKeyframe(1, duration: 2.6)
             }

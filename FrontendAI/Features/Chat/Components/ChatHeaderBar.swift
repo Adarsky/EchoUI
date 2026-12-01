@@ -6,10 +6,11 @@ struct ChatHeaderBar: View {
     @Binding var showCharacterProfile: Bool
 
     var body: some View {
+        let photo = bot.avatarData.flatMap { UIImage(data: $0) }
         Button { showCharacterProfile = true } label: {
             HStack(spacing: 4) {
-                avatar
-                    .modifier(ChatAvatarGlass(isGenerating: isGenerating))
+                avatar(photo: photo)
+                    .modifier(ChatAvatarGlass(isGenerating: isGenerating, hasPhoto: photo != nil))
                     .frame(width: 48, height: 44)
                     .accessibilityHidden(true)
 
@@ -26,9 +27,9 @@ struct ChatHeaderBar: View {
         .accessibilityIdentifier("chat.header.profile")
     }
 
-    @ViewBuilder private var avatar: some View {
-        if let data = bot.avatarData, let image = UIImage(data: data) {
-            Image(uiImage: image)
+    @ViewBuilder private func avatar(photo: UIImage?) -> some View {
+        if let photo {
+            Image(uiImage: photo)
                 .resizable()
                 .scaledToFill()
                 .frame(width: 32, height: 32)

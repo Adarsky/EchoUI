@@ -1,13 +1,22 @@
 import SwiftUI
 
 struct ChatAvatarGlassShape: Shape {
-    let progress: Double
+    private let phase: Double
+    private let swell: Double
+
+    init(progress: Double) {
+        phase = progress * 2 * .pi
+        swell = (1 - cos(phase)) / 2
+    }
+
+    func radialOffset(at angle: Double) -> Double {
+        let wave = 1.65 * sin(2 * angle - phase) + 0.85 * cos(3 * angle + phase)
+        return swell * (0.45 + wave)
+    }
 
     func path(in rect: CGRect) -> Path {
         // The inset leaves room for the glass to bulge beyond its resting circle.
         let circle = rect.insetBy(dx: 3, dy: 3)
-        let phase = progress * 2 * .pi
-        let swell = (1 - cos(phase)) / 2
         guard swell > 0 else { return Path(ellipseIn: circle) }
 
         let radius = min(circle.width, circle.height) / 2
@@ -16,8 +25,7 @@ struct ChatAvatarGlassShape: Shape {
         let controlScale = 1 / cos(.pi / Double(count))
         let points = (0..<count).map { index in
             let angle = Double(index) * 2 * .pi / Double(count)
-            let wave = 1.65 * sin(2 * angle - phase) + 0.85 * cos(3 * angle + phase)
-            let distance = (radius + swell * (0.45 + wave)) * controlScale
+            let distance = (radius + radialOffset(at: angle)) * controlScale
             return CGPoint(x: rect.midX + distance * cos(angle),
                            y: rect.midY + distance * sin(angle))
         }
