@@ -15,7 +15,9 @@ struct ChatAvatarFeatherTests {
         .frame(width: 44, height: 44)
 
         let original = try grayscalePixels(photo)
-        let feathered = try grayscalePixels(photo.modifier(ChatAvatarFeather(shape: .init(progress: 0.5))))
+        let feathered = try grayscalePixels(photo.background {
+            ChatAvatarFeather(shape: .init(progress: 0.5)) { photo }
+        })
         #expect(original.count == feathered.count)
         // Against black, every nonzero sample belongs to the photo, including its antialiased edge.
         let pairs = zip(original, feathered)
