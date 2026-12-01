@@ -34,8 +34,10 @@ final class ChatMarkdownParagraphView: UIView {
 
     func setRevealed(_ ids: Set<Int>) {
         guard revealed != ids else { return }
+        let needsConcealment = !revealed.isSubset(of: ids)
+        let revealsLocalText = concealed.contains { ids.contains($0.id) }
         revealed = ids
-        applyConcealment()
+        if needsConcealment || revealsLocalText { applyConcealment() }
     }
 
     func setMotionEnabled(_ enabled: Bool) {
@@ -124,6 +126,8 @@ final class ChatMarkdownParagraphView: UIView {
         guard !button.isRevealing else { return }
         if motionEnabled {
             // The inverse masks share a clock and origin: text replaces grains at the advancing edge.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             let mask = CALayer()
             mask.frame = bounds
             let base = CAShapeLayer()
@@ -139,7 +143,6 @@ final class ChatMarkdownParagraphView: UIView {
             mask.addSublayer(circle)
             glyphMask.mask = mask
             textHost.layer.mask = glyphMask
-            CATransaction.begin()
             CATransaction.setCompletionBlock { [weak self, weak button] in
                 guard let self, let button else { return }
                 if self.glyphMask.mask === mask {
@@ -154,6 +157,10 @@ final class ChatMarkdownParagraphView: UIView {
             let radius = button.maximumRadius(from: point)
             button.animateOpening(at: point, radius: radius)
             ChatSpoilerDustButton.animateCircle(circle, center: button.convert(point, to: self), radius: radius)
+            // Make the glyphs available behind the aperture in this transaction;
+            // waiting for SwiftUI's next update skips the first part of the reveal.
+            setRevealed(revealed.union([id]))
+            layoutIfNeeded()
             CATransaction.commit()
         }
         onReveal(id)
