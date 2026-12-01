@@ -34,47 +34,16 @@ struct ThinkingField: View {
             isSheetPresented = false
         }
         .sheet(isPresented: $isSheetPresented) {
-            ThinkingReasoningSheet(
-                msg: msg
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+            ThinkingReasoningSheet(msg: msg)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
     }
 }
 
 private struct ThinkingReasoningSheet: View {
-    let msg: ChatMessageModel
-    @State private var isFullScreen = false
-    @State private var sheetPosition = ScrollPosition(edge: .top)
-    @State private var fullScreenPosition = ScrollPosition(edge: .top)
-
-    var body: some View {
-        ZStack {
-            if !isFullScreen {
-                ThinkingReasoningReader(msg: msg, isFullScreen: false, position: $sheetPosition) { offset in
-                    fullScreenPosition.scrollTo(y: offset)
-                    isFullScreen = true
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .fullScreenCover(isPresented: $isFullScreen) {
-            ThinkingReasoningReader(msg: msg, isFullScreen: true, position: $fullScreenPosition) { offset in
-                sheetPosition.scrollTo(y: offset)
-                isFullScreen = false
-            }
-        }
-    }
-}
-
-private struct ThinkingReasoningReader: View {
     @ObservedObject var msg: ChatMessageModel
-    let isFullScreen: Bool
-    @Binding var position: ScrollPosition
-    let changePresentation: (CGFloat) -> Void
     @Environment(\.chatAppearance) private var chatAppearance
-    @State private var readingOffset: CGFloat = 0
 
     private var titleText: String {
         guard let thinkingDurationText = msg.thinkingDurationText else { return "Thinking complete" }
@@ -83,46 +52,25 @@ private struct ThinkingReasoningReader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Group {
-                    if msg.isStreaming && msg.isThinkingInProgress {
-                        ThinkingStatusTimeline(startedAt: msg.streamingStartedAt) { phrase in
-                            ThinkingShimmerTitle(text: phrase ?? "Thinking")
-                        }
-                    } else {
-                        Text(titleText)
+            Group {
+                if msg.isStreaming && msg.isThinkingInProgress {
+                    ThinkingStatusTimeline(startedAt: msg.streamingStartedAt) { phrase in
+                        ThinkingShimmerTitle(text: phrase ?? "Thinking")
                     }
+                } else {
+                    Text(titleText)
                 }
-                .font(.title3.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Button {
-                    changePresentation(readingOffset)
-                } label: {
-                    Label(
-                        isFullScreen ? "Return to sheet" : "Open full screen",
-                        systemImage: isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-                    )
-                    .labelStyle(.iconOnly)
-                    .frame(minWidth: 44, minHeight: 44)
-                }
-                .buttonBorderShape(.circle)
-                .buttonStyle(.glass)
-                .accessibilityIdentifier(isFullScreen ? "chat.thinking.collapse" : "chat.thinking.expand")
             }
+            .font(.title3.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("chat.thinking.title")
+
             ScrollView(.vertical, showsIndicators: true) {
                 ThinkingReasoningTimeline(
                     blocks: msg.thinkingMarkdownBlocks,
                     isStreaming: msg.isStreaming && msg.isThinkingInProgress,
                     fadesStreamingText: chatAppearance.messageTextFadeInEnabled
                 )
-            }
-            .scrollPosition($position)
-            .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                max(0, geometry.contentOffset.y + geometry.contentInsets.top)
-            } action: { _, offset in
-                readingOffset = offset
             }
             .background {
                 if msg.isThinkingInProgress, let start = msg.streamingStartedAt {

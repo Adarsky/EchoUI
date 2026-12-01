@@ -2,7 +2,7 @@ import XCTest
 
 final class ThinkingSheetUITests: XCTestCase {
     @MainActor
-    func testExpandingAndCollapsingKeepsTheReasoningOpen() {
+    func testDraggingTheSheetBetweenMediumAndLargeDuringGeneration() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--streaming-chat-ui-testing", "--chat-controls-ui-testing"]
@@ -11,19 +11,19 @@ final class ThinkingSheetUITests: XCTestCase {
         app.buttons["streaming.think"].tap()
         app.buttons["chat.thinking"].tap()
 
-        let expand = app.buttons["chat.thinking.expand"]
-        XCTAssertTrue(expand.waitForExistence(timeout: 5))
-        let sheetTop = expand.frame.minY
-        expand.tap()
+        let title = app.staticTexts["chat.thinking.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let mediumY = title.frame.minY
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let centerX = app.frame.width / 2
+        let mediumGrabber = origin.withOffset(CGVector(dx: centerX, dy: mediumY - 12))
+        let top = origin.withOffset(CGVector(dx: centerX, dy: app.frame.height * 0.1))
+        mediumGrabber.press(forDuration: 0.1, thenDragTo: top, withVelocity: .slow, thenHoldForDuration: 0.1)
+        let largeY = title.frame.minY
+        XCTAssertLessThan(largeY, mediumY - app.frame.height * 0.25)
 
-        let collapse = app.buttons["chat.thinking.collapse"]
-        XCTAssertTrue(collapse.waitForExistence(timeout: 5))
-        XCTAssertFalse(expand.exists)
-        XCTAssertLessThan(collapse.frame.minY, app.frame.height * 0.25)
-        collapse.tap()
-
-        XCTAssertTrue(expand.waitForExistence(timeout: 5))
-        XCTAssertEqual(expand.frame.minY, sheetTop, accuracy: 3)
-        XCTAssertTrue(expand.isHittable)
+        let largeGrabber = origin.withOffset(CGVector(dx: centerX, dy: largeY - 12))
+        largeGrabber.press(forDuration: 0.1, thenDragTo: mediumGrabber, withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertEqual(title.frame.minY, mediumY, accuracy: 3)
     }
 }
