@@ -13,6 +13,12 @@ final class ChatMarkdownLinkCoordinator: NSObject, UITextViewDelegate {
         self.openURL = openURL
     }
 
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        guard let view = textView as? ChatMarkdownTextView, view.selectedRange.length > 0,
+              view.concealedRanges.contains(where: { NSIntersectionRange($0, view.selectedRange).length > 0 }) else { return }
+        view.selectedTextRange = nil
+    }
+
     func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
         guard case .link(let url) = textItem.content else { return nil }
         return UIAction { [weak self] _ in

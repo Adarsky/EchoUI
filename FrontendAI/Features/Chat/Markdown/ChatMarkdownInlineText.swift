@@ -10,7 +10,7 @@ struct ChatMarkdownInlineText: View {
 
     var body: some View {
         Group {
-            if fades || keepsNativeLayout || text.runs.contains(where: { $0.link != nil }) {
+            if fades || keepsNativeLayout || text.runs.contains(where: { $0.link != nil || $0[ChatSpoilerAttribute.self] != nil }) {
                 ChatMarkdownLinkText(text: text, reveal: reveal)
             } else {
                 Text(ChatMarkdownInlineStyle.applyingEmphasisColor(to: text, textColor: textColor))

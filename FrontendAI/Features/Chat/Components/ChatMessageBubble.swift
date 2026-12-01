@@ -12,6 +12,8 @@ struct ChatMessageBubble: View {
             fadesStreamingText: message.isStreaming && appearance.messageTextFadeInEnabled,
             textColor: textColor
         )
+        .environment(\.chatRevealedSpoilers, message.revealedSpoilers)
+        .environment(\.chatRevealSpoiler, message.revealSpoiler)
         .padding(12)
         .background {
             if showsBackground {

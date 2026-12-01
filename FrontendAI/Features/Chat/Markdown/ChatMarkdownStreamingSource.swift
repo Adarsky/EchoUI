@@ -116,6 +116,12 @@ enum ChatMarkdownStreamingSource {
             if codeLength > 0 { index += 1; continue }
 
             // Autolink destinations and HTML attributes are not emphasis delimiters.
+            if character == "<", characters.count - index < 10, index == 0 || characters[index - 1] != "<" {
+                let suffix = String(characters[index...])
+                if (suffix != "<spoiler>" && "<spoiler>".hasPrefix(suffix)) || "</spoiler>".hasPrefix(suffix) {
+                    return .retry(String(characters[..<index]))
+                }
+            }
             if character == "<", hasRemainingAngleClose {
                 if let end = characters[index...].firstIndex(of: ">") {
                     index = end + 1

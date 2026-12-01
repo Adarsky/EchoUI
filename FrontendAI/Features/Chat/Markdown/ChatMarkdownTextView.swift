@@ -2,6 +2,7 @@ import UIKit
 
 /// Link hit testing stays native while Core Animation fades only the fresh glyph rectangles.
 final class ChatMarkdownTextView: UITextView {
+    var concealedRanges: [NSRange] = []
     private var reveal = ChatTextRevealState()
     private var needsRevealLayout = false
     private var maskBounds = CGRect.zero

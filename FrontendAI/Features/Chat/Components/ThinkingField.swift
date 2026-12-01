@@ -44,6 +44,7 @@ struct ThinkingField: View {
 private struct ThinkingReasoningSheet: View {
     @ObservedObject var msg: ChatMessageModel
     @Environment(\.chatAppearance) private var chatAppearance
+    @State private var revealedSpoilers: Set<Int> = []
 
     private var titleText: String {
         guard let thinkingDurationText = msg.thinkingDurationText else { return "Thinking complete" }
@@ -71,6 +72,8 @@ private struct ThinkingReasoningSheet: View {
                     isStreaming: msg.isStreaming && msg.isThinkingInProgress,
                     fadesStreamingText: chatAppearance.messageTextFadeInEnabled
                 )
+                .environment(\.chatRevealedSpoilers, revealedSpoilers)
+                .environment(\.chatRevealSpoiler, { revealedSpoilers.insert($0) })
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

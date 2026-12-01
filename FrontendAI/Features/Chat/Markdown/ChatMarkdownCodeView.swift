@@ -1,8 +1,9 @@
 import SwiftUI
 
 struct ChatMarkdownCodeView: View {
-    let code: String
+    let code: AttributedString
     let language: String?
+    @Environment(\.chatRevealedSpoilers) private var revealedSpoilers
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -15,10 +16,14 @@ struct ChatMarkdownCodeView: View {
                     .labelStyle(.iconOnly)
                     .font(.caption)
                     .buttonStyle(.borderless)
+                    .disabled(code.runs.contains { run in
+                        guard let id = run[ChatSpoilerAttribute.self] else { return false }
+                        return !revealedSpoilers.contains(id)
+                    })
                     .accessibilityIdentifier("markdown.copy-code")
             }
             ScrollView(.horizontal) {
-                ChatMarkdownInlineText(text: AttributedString(code))
+                ChatMarkdownInlineText(text: code)
                     .font(.system(.body, design: .monospaced))
                     .fixedSize(horizontal: true, vertical: true)
                     .textSelection(.enabled)
@@ -29,6 +34,6 @@ struct ChatMarkdownCodeView: View {
     }
 
     private func copyCode() {
-        UIPasteboard.general.string = code
+        UIPasteboard.general.string = String(code.characters)
     }
 }

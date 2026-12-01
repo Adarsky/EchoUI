@@ -8,12 +8,18 @@ struct MarkdownUITestHost: View {
     @State private var copiedURL = "Nothing copied"
 
     private let testsLinks = ProcessInfo.processInfo.arguments.contains("--markdown-links-ui-testing")
+    private let testsSpoilers = ProcessInfo.processInfo.arguments.contains("--markdown-spoilers-ui-testing")
 
     init() {
         let testsLinks = ProcessInfo.processInfo.arguments.contains("--markdown-links-ui-testing")
-        let content = testsLinks
-            ? "# Links\n\nVisit [first site](https://example.com/first?one=1&two=2) or [second site](https://example.org/second).\n\n**Bold**, *italic*, and `code` beside [another link](https://example.net)."
-            : "# Live Markdown\n\n**Formatted while streaming**"
+        let content: String
+        if ProcessInfo.processInfo.arguments.contains("--markdown-spoilers-ui-testing") {
+            content = "The first clue is <spoiler>the blue lantern"
+        } else if testsLinks {
+            content = "# Links\n\nVisit [first site](https://example.com/first?one=1&two=2) or [second site](https://example.org/second).\n\n**Bold**, *italic*, and `code` beside [another link](https://example.net)."
+        } else {
+            content = "# Live Markdown\n\n**Formatted while streaming**"
+        }
         _message = StateObject(wrappedValue: ChatMessageModel(content: content, isUser: false))
     }
 
@@ -32,7 +38,7 @@ struct MarkdownUITestHost: View {
             .toolbar {
                 Button("Append", action: appendSample)
                     .accessibilityIdentifier("markdown.append")
-                if !testsLinks {
+                if !testsLinks && !testsSpoilers {
                     Button("Open italic") {
                         // Reset the synthetic stream before replacing its sample text.
                         // Production editing remains disabled while a reply streams.
@@ -62,6 +68,11 @@ struct MarkdownUITestHost: View {
     }
 
     private func appendSample() {
+        if testsSpoilers {
+            message.appendChunk(" above the gate</spoiler>. The second is <spoiler>[the star chart](https://example.com/chart)</spoiler>.", to: 0)
+            _ = message.finishStreaming()
+            return
+        }
         message.appendChunk("""
 
 

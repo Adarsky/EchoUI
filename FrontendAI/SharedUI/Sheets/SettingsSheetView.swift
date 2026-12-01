@@ -59,6 +59,7 @@ struct SettingsPageView: View {
                 }
             }
             Section(header: Text("Customization")) {
+                MarkdownInstructionsToggle()
                 NavigationLink(destination: ChatAppearanceSettingsView()) {
                     Label("Chat Appearance", systemImage: "paintpalette")
                 }

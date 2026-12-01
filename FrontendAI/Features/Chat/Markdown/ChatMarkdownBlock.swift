@@ -9,6 +9,7 @@ struct ChatMarkdownBlock: Identifiable, Equatable {
     var parts: [ChatMarkdownInline] = []
     var taskChecked: Bool?
     var sourceEnd = 0
+    var spoilerAtEnd = ChatSpoilerScope()
 
     var maximumID: Int {
         children.reduce(id) { max($0, $1.maximumID) }

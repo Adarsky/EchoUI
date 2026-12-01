@@ -14,7 +14,7 @@ struct ChatMarkdownBlockView: View, Equatable {
                 .fontWeight(.semibold)
                 .accessibilityAddTraits(.isHeader)
         case .codeBlock(let language):
-            ChatMarkdownCodeView(code: String(block.text.characters), language: language)
+            ChatMarkdownCodeView(code: block.text, language: language)
         case .thematicBreak:
             Rectangle()
                 .fill(.primary.opacity(0.24))

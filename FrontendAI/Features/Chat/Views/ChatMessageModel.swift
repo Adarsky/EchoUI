@@ -120,6 +120,7 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         var thinkingStartedAt: Date?
         var thinkingClosedAt: Date?
         var failure: ChatReplyFailure?
+        var revealedSpoilers: Set<Int> = []
 
         init(rawContent: String, failure: ChatReplyFailure? = nil) {
             let parsed = ThinkingParserState.parsed(from: rawContent)
@@ -223,6 +224,17 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     @Published private(set) var streamingStartedAt: Date?
 
     var isStreaming: Bool { streamingStartedAt != nil }
+
+    var revealedSpoilers: Set<Int> {
+        guard variants.indices.contains(currentIndex) else { return [] }
+        return variants[currentIndex].revealedSpoilers
+    }
+
+    @MainActor
+    func revealSpoiler(_ id: Int) {
+        guard variants.indices.contains(currentIndex), !revealedSpoilers.contains(id) else { return }
+        variants[currentIndex].revealedSpoilers.insert(id)
+    }
 
     var content: String {
         guard variants.indices.contains(currentIndex) else { return variants.first?.displayContent ?? "" }

@@ -7,9 +7,14 @@ struct ChatMarkdownLinkText: UIViewRepresentable {
     let reveal: ChatTextRevealState
     @Environment(\.openURL) private var openURL
     @Environment(\.chatMarkdownTextColor) private var textColor
+    @Environment(\.chatRevealedSpoilers) private var revealedSpoilers
+    @Environment(\.chatRevealSpoiler) private var revealSpoiler
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
 
-    func makeUIView(context: Context) -> ChatMarkdownTextView {
-        let view = ChatMarkdownTextView(usingTextLayoutManager: true)
+    func makeUIView(context: Context) -> ChatMarkdownParagraphView {
+        let paragraph = ChatMarkdownParagraphView()
+        let view = paragraph.textView
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
@@ -20,37 +25,41 @@ struct ChatMarkdownLinkText: UIViewRepresentable {
         view.dataDetectorTypes = []
         view.delegate = context.coordinator
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return view
+        return paragraph
     }
 
-    func updateUIView(_ view: ChatMarkdownTextView, context: Context) {
+    func updateUIView(_ paragraph: ChatMarkdownParagraphView, context: Context) {
+        let view = paragraph.textView
         context.coordinator.openURL = openURL
         view.updateReveal(reveal)
         let font = context.environment.font ?? .body
         let resolvedFont = font.resolve(in: context.environment.fontResolutionContext)
         let resolvedColor = textColor.resolve(in: context.environment)
-        guard context.coordinator.lastText != text || context.coordinator.lastFont != resolvedFont
-                || context.coordinator.lastColor != resolvedColor
-                || context.coordinator.lastColorScheme != context.environment.colorScheme
-                || context.coordinator.lastContrast != context.environment.colorSchemeContrast else { return }
-        context.coordinator.lastText = text
-        context.coordinator.lastFont = resolvedFont
-        context.coordinator.lastColor = resolvedColor
-        context.coordinator.lastColorScheme = context.environment.colorScheme
-        context.coordinator.lastContrast = context.environment.colorSchemeContrast
-        view.attributedText = ChatMarkdownLinkTextStyle.attributedText(
-            text, environment: context.environment, textColor: textColor
-        )
-        view.linkTextAttributes = [.foregroundColor: UIColor.tintColor, .underlineStyle: NSUnderlineStyle.single.rawValue]
-        view.invalidateIntrinsicContentSize()
+        paragraph.onReveal = revealSpoiler
+        paragraph.onOpenLink = { url in openURL(url) }
+        paragraph.setMotionEnabled(!reduceMotion && scenePhase == .active)
+        if context.coordinator.lastText != text || context.coordinator.lastFont != resolvedFont
+            || context.coordinator.lastColor != resolvedColor
+            || context.coordinator.lastColorScheme != context.environment.colorScheme
+            || context.coordinator.lastContrast != context.environment.colorSchemeContrast {
+            context.coordinator.lastText = text
+            context.coordinator.lastFont = resolvedFont
+            context.coordinator.lastColor = resolvedColor
+            context.coordinator.lastColorScheme = context.environment.colorScheme
+            context.coordinator.lastContrast = context.environment.colorSchemeContrast
+            let attributed = ChatMarkdownLinkTextStyle.attributedText(text, environment: context.environment, textColor: textColor)
+            paragraph.setText(attributed, color: UIColor(cgColor: resolvedColor.cgColor), revealed: revealedSpoilers)
+        } else {
+            paragraph.setRevealed(revealedSpoilers)
+        }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatMarkdownTextView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatMarkdownParagraphView, context: Context) -> CGSize? {
         // Horizontal code scrollers ask for an unconstrained width.
         let proposedWidth = proposal.width ?? .infinity
         let width = proposedWidth.isFinite && proposedWidth > 0
-            ? proposedWidth : max(1, ceil(uiView.attributedText.size().width))
-        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+            ? proposedWidth : max(1, ceil(uiView.textView.attributedText.size().width))
+        return uiView.textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
     }
 
     func makeCoordinator() -> ChatMarkdownLinkCoordinator {

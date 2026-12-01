@@ -47,6 +47,7 @@ struct ChatView: View {
     @Query(sort: [SortDescriptor(\PersonaModel.name)]) var personas: [PersonaModel]
     @State var savedBotModel: BotModel?
     @AppStorage(ChatAppearanceStorageKeys.appearanceRevision) var chatAppearanceRevision = 0
+    @AppStorage(ChatSystemPrompt.markdownInstructionsKey) private var includeMarkdownInstructions = false
     @AppStorage(ChatStreamingStorageKeys.chunkFlushIntervalMs) var streamChunkFlushIntervalMs = ChatStreamingDefaults.chunkFlushIntervalMs
     @State var activeChatAppearance = ChatAppearanceSnapshot.global()
     @State var chatWallpaperImage: UIImage?
@@ -67,9 +68,11 @@ struct ChatView: View {
     }
 
     var currentSystemPrompt: String {
-        let personaPrompt = CharacterTextFormatting.normalized(currentPersona?.systemPrompt ?? "")
-        let characterPrompt = CharacterTextFormatting.normalized(bot.subtitle)
-        return [personaPrompt, characterPrompt].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        ChatSystemPrompt.make(
+            persona: currentPersona?.systemPrompt,
+            character: bot.subtitle,
+            includeMarkdownInstructions: includeMarkdownInstructions
+        )
     }
 
     var currentGreeting: String {

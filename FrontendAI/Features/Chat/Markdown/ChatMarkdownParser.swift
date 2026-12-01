@@ -3,19 +3,14 @@ import SwiftUI
 /// Foundation supplies CommonMark parsing, including nested containers and GFM tables.
 /// Only the presentation tree is built here; Markdown is never interpreted as HTML.
 enum ChatMarkdownParser {
-    static func parse(_ source: String, offset: Int = 0, identityOffset: Int = 0) -> [ChatMarkdownBlock] {
+    static func parse(_ source: String, offset: Int = 0, identityOffset: Int = 0,
+                      initialSpoiler: ChatSpoilerScope = .init()) -> [ChatMarkdownBlock] {
         guard !source.isEmpty else { return [] }
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible,
             appliesSourcePositionAttributes: true
         )
-        guard let attributed = try? AttributedString(markdown: source, options: options) else {
-            return [ChatMarkdownBlock(id: identityOffset + 1, kind: .paragraph,
-                                      text: AttributedString(source),
-                                      parts: [.init(id: 0, text: AttributedString(source))])]
-        }
-
         // Byte offsets avoid repeatedly walking a growing Unicode string by Character.
         let bytes = Array(source.utf8)
         var lineEnds: [Int] = []
@@ -24,11 +19,45 @@ enum ChatMarkdownParser {
         }
         lineEnds.append(bytes.count)
 
+        guard let (attributed, standalone) = try? ChatSpoilerTag.markdown(source, bytes: bytes, lineEnds: lineEnds, options: options) else {
+            var fallback = AttributedString(source)
+            fallback[ChatSpoilerAttribute.self] = initialSpoiler.id ?? (source.contains("<spoiler>") ? offset : nil)
+            return [ChatMarkdownBlock(id: identityOffset + 1, kind: .paragraph, text: fallback,
+                                      parts: [.init(id: 0, text: fallback)])]
+        }
+        var spoiler = initialSpoiler
+        var boundaries: [(offset: Int, scope: ChatSpoilerScope)] = []
+        var skipSoftBreak = false
         var nodes: [Int: ChatMarkdownBlock] = [:]
         var childIDs: [Int: [Int]] = [:]
         var roots: [Int] = []
         var nextIdentity = identityOffset
         for run in attributed.runs {
+            let isHTML = run.inlinePresentationIntent?.contains(.inlineHTML) == true
+            let isMarkerLink = !standalone.isEmpty && run.link?.scheme == "sp"
+            if isHTML || isMarkerLink, let position = run.markdownSourcePosition,
+               position.startLine > 0, position.startLine <= lineEnds.count {
+                let lineStart = position.startLine == 1 ? 0 : lineEnds[position.startLine - 2]
+                let start = lineStart + position.startColumn - (isMarkerLink ? 2 : 1)
+                let tag = isMarkerLink ? standalone[start] : ChatSpoilerTag(rawValue: String(attributed[run.range].characters))
+                if let tag {
+                    let location = offset + start
+                    spoiler.apply(tag, at: location)
+                    boundaries.append((location, spoiler))
+                    skipSoftBreak = isMarkerLink
+                    if isMarkerLink, tag == .close, let leaf = run.presentationIntent?.components.first?.identity,
+                       let last = nodes[leaf]?.text.runs.last, last.inlinePresentationIntent?.contains(.softBreak) == true {
+                        nodes[leaf]?.text.removeSubrange(last.range)
+                        skipSoftBreak = false
+                    }
+                    continue
+                }
+            }
+            if skipSoftBreak && run.inlinePresentationIntent?.contains(.softBreak) == true {
+                skipSoftBreak = false
+                continue
+            }
+            skipSoftBreak = false
             let path = run.presentationIntent?.components.reversed().map { $0 } ?? []
             guard !path.isEmpty else { continue }
             var parent: Int?
@@ -48,7 +77,9 @@ enum ChatMarkdownParser {
                 parent = id
             }
             if let parent {
-                nodes[parent]?.text.append(AttributedString(attributed[run.range]))
+                var fragment = AttributedString(attributed[run.range])
+                if let id = spoiler.id { fragment[ChatSpoilerAttribute.self] = id }
+                nodes[parent]?.text.append(fragment)
             }
         }
 
@@ -83,7 +114,17 @@ enum ChatMarkdownParser {
             node.text.markdownSourcePosition = nil
             return node
         }
-        return roots.map(build)
+        var boundary = 0
+        var nextScope = initialSpoiler
+        return roots.map { id in
+            var block = build(id)
+            while boundary < boundaries.count, boundaries[boundary].offset < block.sourceEnd {
+                nextScope = boundaries[boundary].scope
+                boundary += 1
+            }
+            block.spoilerAtEnd = nextScope
+            return block
+        }
     }
 
     private static func restoreEmptyTableRows(in table: inout ChatMarkdownBlock, bytes: [UInt8], offset: Int) {
@@ -140,10 +181,12 @@ enum ChatMarkdownParser {
                 }
                 if String(fragment.characters) == "\u{FFFC}" { fragment = AttributedString() }
                 fragment.imageURL = nil
-                parts.append(.init(id: parts.count, text: fragment, imageURL: safeURL(url, image: true)))
+                parts.append(.init(id: parts.count, text: fragment, imageURL: safeURL(url, image: true),
+                                   spoilerID: run[ChatSpoilerAttribute.self]))
             } else {
                 if run.inlinePresentationIntent?.contains(.softBreak) == true {
                     fragment = AttributedString("\n")
+                    fragment[ChatSpoilerAttribute.self] = run[ChatSpoilerAttribute.self]
                 }
                 if run.inlinePresentationIntent?.contains(.code) == true {
                     fragment.font = .system(.body, design: .monospaced)

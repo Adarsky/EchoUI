@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension NSAttributedString.Key {
+    static let chatSpoilerID = NSAttributedString.Key("FrontendAI.ChatSpoilerID")
+}
+
 @MainActor
 enum ChatMarkdownLinkTextStyle {
     static func attributedText(_ text: AttributedString, environment: EnvironmentValues, textColor: Color) -> NSAttributedString {
@@ -20,6 +24,7 @@ enum ChatMarkdownLinkTextStyle {
                 .font: nativeFont,
                 .foregroundColor: UIColor(cgColor: (run.foregroundColor ?? textColor).resolve(in: environment).cgColor)
             ]
+            if let id = run[ChatSpoilerAttribute.self] { attributes[.chatSpoilerID] = id }
             if let link = run.link { attributes[.link] = link }
             if let background = run.backgroundColor {
                 attributes[.backgroundColor] = UIColor(cgColor: background.resolve(in: environment).cgColor)

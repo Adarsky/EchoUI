@@ -62,6 +62,8 @@ struct ChatBotProfileView: View {
                     }
                 }
                 Section("Chat settings") {
+                    MarkdownInstructionsToggle()
+
                     NavigationLink {
                         ChatAppearanceSettingsView(
                             botID: botID,
