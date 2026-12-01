@@ -14,10 +14,7 @@ struct ChatHeaderBar: View {
                     .frame(width: 48, height: 44)
                     .accessibilityHidden(true)
 
-                Text(bot.name)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                ChatHeaderName(name: bot.name, isGenerating: isGenerating)
             }
             .contentShape(.rect)
         }

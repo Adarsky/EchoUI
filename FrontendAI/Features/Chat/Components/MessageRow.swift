@@ -56,8 +56,7 @@ struct MessageRow: View {
                 }
 
                 if msg.isWaitingForResponse {
-                    TypingIndicator()
-                        .accessibilityIdentifier("chat.typing")
+                    TypingIndicator(startedAt: msg.hasThinkingContent ? nil : msg.streamingStartedAt)
                         .padding(12)
                         .background(bubbleFillColor(for: false))
                         .overlay(

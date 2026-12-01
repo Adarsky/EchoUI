@@ -7,21 +7,28 @@ struct ThinkingField: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button {
-            isSheetPresented = true
-        } label: {
-            HStack(spacing: 6) {
-                Text(msg.thinkingStatusText)
-                    .font(.footnote.weight(.semibold))
-                    .contentTransition(.opacity)
+        ThinkingStatusTimeline(startedAt: msg.isThinkingInProgress ? msg.streamingStartedAt : nil) { phrase in
+            let status = phrase ?? (msg.isStreaming || msg.thinkingDurationText != nil ? msg.thinkingStatusText : "Thinking complete")
+            Button {
+                isSheetPresented = true
+            } label: {
+                HStack(spacing: 6) {
+                    Text(status)
+                        .font(.footnote.weight(.semibold))
+                        .contentTransition(.opacity)
 
-                Image(systemName: "chevron.down")
-                    .font(.footnote.weight(.semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(.secondary)
             }
-            .foregroundStyle(.secondary)
+            .accessibilityLabel(status)
+            .accessibilityHint("Shows this reply’s reasoning")
+            .accessibilityInputLabels([status, "Show reasoning"])
+            .accessibilityIdentifier("chat.thinking")
         }
         .buttonStyle(.glass)
-        .accessibilityIdentifier("chat.thinking")
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.28), value: msg.isThinkingInProgress)
         .onChange(of: msg.currentIndex) { _, _ in
             isSheetPresented = false
@@ -37,8 +44,37 @@ struct ThinkingField: View {
 }
 
 private struct ThinkingReasoningSheet: View {
+    let msg: ChatMessageModel
+    @State private var isFullScreen = false
+    @State private var sheetPosition = ScrollPosition(edge: .top)
+    @State private var fullScreenPosition = ScrollPosition(edge: .top)
+
+    var body: some View {
+        ZStack {
+            if !isFullScreen {
+                ThinkingReasoningReader(msg: msg, isFullScreen: false, position: $sheetPosition) { offset in
+                    fullScreenPosition.scrollTo(y: offset)
+                    isFullScreen = true
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .fullScreenCover(isPresented: $isFullScreen) {
+            ThinkingReasoningReader(msg: msg, isFullScreen: true, position: $fullScreenPosition) { offset in
+                sheetPosition.scrollTo(y: offset)
+                isFullScreen = false
+            }
+        }
+    }
+}
+
+private struct ThinkingReasoningReader: View {
     @ObservedObject var msg: ChatMessageModel
+    let isFullScreen: Bool
+    @Binding var position: ScrollPosition
+    let changePresentation: (CGFloat) -> Void
     @Environment(\.chatAppearance) private var chatAppearance
+    @State private var readingOffset: CGFloat = 0
 
     private var titleText: String {
         guard let thinkingDurationText = msg.thinkingDurationText else { return "Thinking complete" }
@@ -47,25 +83,50 @@ private struct ThinkingReasoningSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if msg.isThinkingInProgress {
-                ThinkingShimmerTitle(text: "Thinking")
-                    .font(.title3.weight(.semibold))
-            } else {
-                Text(titleText)
-                    .font(.title3.weight(.semibold))
+            HStack(spacing: 12) {
+                Group {
+                    if msg.isStreaming && msg.isThinkingInProgress {
+                        ThinkingStatusTimeline(startedAt: msg.streamingStartedAt) { phrase in
+                            ThinkingShimmerTitle(text: phrase ?? "Thinking")
+                        }
+                    } else {
+                        Text(titleText)
+                    }
+                }
+                .font(.title3.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    changePresentation(readingOffset)
+                } label: {
+                    Label(
+                        isFullScreen ? "Return to sheet" : "Open full screen",
+                        systemImage: isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                    )
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonBorderShape(.circle)
+                .buttonStyle(.glass)
+                .accessibilityIdentifier(isFullScreen ? "chat.thinking.collapse" : "chat.thinking.expand")
             }
             ScrollView(.vertical, showsIndicators: true) {
-                if msg.thinkingContent.isEmpty {
-                    Text("No reasoning available yet.")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    ChatMarkdownView(
-                        blocks: msg.thinkingMarkdownBlocks,
-                        fadesStreamingText: msg.isStreaming && chatAppearance.messageTextFadeInEnabled,
-                        textColor: .white
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+                ThinkingReasoningTimeline(
+                    blocks: msg.thinkingMarkdownBlocks,
+                    isStreaming: msg.isStreaming && msg.isThinkingInProgress,
+                    fadesStreamingText: chatAppearance.messageTextFadeInEnabled
+                )
+            }
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                max(0, geometry.contentOffset.y + geometry.contentInsets.top)
+            } action: { _, offset in
+                readingOffset = offset
+            }
+            .background {
+                if msg.isThinkingInProgress, let start = msg.streamingStartedAt {
+                    ThinkingASCIIBackground(startedAt: start)
                 }
             }
         }
@@ -78,21 +139,18 @@ private struct ThinkingReasoningSheet: View {
 private struct ThinkingShimmerTitle: View {
     let text: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var opacity: CGFloat = 0.58
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        Text(text)
-            .opacity(opacity)
-            .onAppear {
-                guard !reduceMotion else { opacity = 1; return }
-                opacity = 0.58
-                withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
-                    opacity = 1
-                }
+        if reduceMotion || scenePhase != .active {
+            Text(text)
+        } else {
+            Text(text).phaseAnimator([0.65, 1.0]) { title, opacity in
+                title.opacity(opacity)
+            } animation: { _ in
+                .easeInOut(duration: 0.85)
             }
-            .onDisappear {
-                opacity = 0.58
-            }
+        }
     }
 }
 
@@ -112,12 +170,10 @@ private struct ThinkingFieldPreviewHost: View {
 }
 
 #Preview("Thinking In Progress") {
-    ThinkingFieldPreviewHost(
-        message: ChatMessageModel(
-            content: "<think>Analyzing your input and checking constraints while I prepare the response.",
-            isUser: false
-        )
-    )
+    let message = ChatMessageModel(content: "", isUser: false)
+    message.setStreaming(true)
+    message.appendChunk("<think>Checking the details before answering.", to: 0)
+    return ThinkingFieldPreviewHost(message: message)
 }
 
 #Preview("Thinking Completed") {

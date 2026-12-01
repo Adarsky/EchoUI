@@ -220,7 +220,9 @@ final class ChatMessageModel: ObservableObject, Identifiable {
 
     @Published private var variants: [VariantStorage]
     @Published var currentIndex: Int = 0
-    @Published var isStreaming: Bool = false
+    @Published private(set) var streamingStartedAt: Date?
+
+    var isStreaming: Bool { streamingStartedAt != nil }
 
     var content: String {
         guard variants.indices.contains(currentIndex) else { return variants.first?.displayContent ?? "" }
@@ -395,9 +397,9 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     }
 
     @MainActor
-    func setStreaming(_ value: Bool) {
+    func setStreaming(_ value: Bool, at date: Date = .now) {
         guard isStreaming != value else { return }
-        isStreaming = value
+        streamingStartedAt = value ? date : nil
     }
 
     /// Only a successful terminal event earns completion feedback; stopping or failing does not.
