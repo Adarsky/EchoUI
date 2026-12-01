@@ -53,6 +53,7 @@ extension ChatView {
     var navigationHeaderBar: some View {
         ChatHeaderBar(
             bot: bot,
+            isGenerating: isGenerating,
             showCharacterProfile: $showCharacterProfile
         )
         .frame(maxWidth: 280)

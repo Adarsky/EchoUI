@@ -102,6 +102,14 @@ struct StreamingChatUITestHost: View {
                 Button("Send sample", action: send).disabled(generating)
                     .accessibilityIdentifier("streaming.send")
             }
+            .toolbar {
+                if ProcessInfo.processInfo.arguments.contains("--chat-header-avatar") {
+                    ToolbarItem(placement: .principal) {
+                        ChatHeaderBar(bot: BotKey.defaultValue, isGenerating: generating,
+                                      showCharacterProfile: .constant(false))
+                    }
+                }
+            }
             .navigationDestination(isPresented: $showsSendDetails) {
                 Text("The chat remains available after leaving during a send.")
                     .navigationTitle("Send details")
