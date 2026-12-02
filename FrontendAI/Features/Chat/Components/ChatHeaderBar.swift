@@ -11,7 +11,8 @@ struct ChatHeaderBar: View {
             HStack(spacing: 4) {
                 avatar(photo: photo)
                     .modifier(ChatAvatarGlass(isGenerating: isGenerating, hasPhoto: photo != nil))
-                    .frame(width: 48, height: 44)
+                    .frame(width: max(44, ChatAvatarGlass.canvasDiameter(for: ChatAvatarGlass.photoDiameter) + 4),
+                           height: max(44, ChatAvatarGlass.photoDiameter))
                     .accessibilityHidden(true)
 
                 ChatHeaderName(name: bot.name, isGenerating: isGenerating)

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ChatAvatarGlassShape: Shape {
+    static let referenceSide: CGFloat = 44
     private let phase: Double
     private let swell: Double
 
@@ -16,16 +17,19 @@ struct ChatAvatarGlassShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         // The inset leaves room for the glass to bulge beyond its resting circle.
-        let circle = rect.insetBy(dx: 3, dy: 3)
-        guard swell > 0 else { return Path(ellipseIn: circle) }
-
-        let radius = min(circle.width, circle.height) / 2
+        let side = min(rect.width, rect.height)
+        let scale = side / Self.referenceSide
+        let radius = side / 2 - 3 * scale
+        guard swell > 0 else {
+            return Path(ellipseIn: CGRect(x: rect.midX - radius, y: rect.midY - radius,
+                                          width: 2 * radius, height: 2 * radius))
+        }
         let count = 20
         // The control polygon circumscribes the curve, so its midpoints sit at the intended radius.
         let controlScale = 1 / cos(.pi / Double(count))
         let points = (0..<count).map { index in
             let angle = Double(index) * 2 * .pi / Double(count)
-            let distance = (radius + radialOffset(at: angle)) * controlScale
+            let distance = (radius + radialOffset(at: angle) * scale) * controlScale
             return CGPoint(x: rect.midX + distance * cos(angle),
                            y: rect.midY + distance * sin(angle))
         }

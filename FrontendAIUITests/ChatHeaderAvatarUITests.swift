@@ -15,12 +15,15 @@ final class ChatHeaderAvatarUITests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(avatar.waitForExistence(timeout: 5))
         XCTAssertEqual(avatar.label, "Bot")
+        // The short profile label should hug its content inside the principal toolbar item.
+        XCTAssertLessThan(avatar.frame.width, app.frame.width / 2)
         XCTAssertFalse(generatingAvatar.exists)
         let idleValue = avatar.value as? String
         attachScreenshot(app, name: "Chat header before generation")
 
         app.buttons["streaming.send"].tap()
         XCTAssertTrue(generatingAvatar.waitForExistence(timeout: 5))
+        XCTAssertLessThan(generatingAvatar.frame.width, app.frame.width / 2)
         attachScreenshot(app, name: "Chat header during generation")
 
         app.buttons["Stop generating"].tap()
