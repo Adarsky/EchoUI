@@ -2,32 +2,6 @@ import SwiftUI
 import Foundation
 import SwiftData
 import UIKit
-import Symbols
-
-enum MainPageAPIStatusDisplayStyle: String, CaseIterable, Identifiable {
-    case hidden
-    case coloredDot
-    case monochromeDot
-    case statusSymbols
-    case textOnly
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .hidden:
-            return "Hidden"
-        case .coloredDot:
-            return "Colored dot"
-        case .monochromeDot:
-            return "Black and white dot"
-        case .statusSymbols:
-            return "Signs"
-        case .textOnly:
-            return "No dot"
-        }
-    }
-}
 
 struct MainPage: View {
     @State private var showSheetSettings = false
@@ -86,66 +60,14 @@ struct MainPage: View {
         return checkingAPIStatusServerUUID == selectedServerUUID && checkingAPIStatusRequestUUID != nil
     }
     
-    private var apiStatusText: String {
-        if isWaitingForAPIStatusResponse {
-            return "Checking"
-        }
-
-        return apiConnectionStatus.displayName
-    }
-
-    private var apiStatusColor: Color {
-        if apiStatusDisplayStyle == .monochromeDot || apiStatusDisplayStyle == .statusSymbols {
-            return .primary
-        }
-
-        if isWaitingForAPIStatusResponse {
-            return .secondary
-        }
-
-        switch apiConnectionStatus {
-        case .online:
-            return .green
-        case .warning:
-            return .orange
-        case .offline:
-            return .red
-        }
-    }
-
-    private var apiStatusSymbolName: String? {
-        switch apiStatusDisplayStyle {
-        case .hidden, .textOnly:
-            return nil
-        case .coloredDot, .monochromeDot:
-            return "circle.fill"
-        case .statusSymbols:
-            if isWaitingForAPIStatusResponse {
-                return "arrow.trianglehead.2.clockwise.rotate.90.icloud.fill"
-            }
-        }
-
-        switch apiConnectionStatus {
-        case .online:
-            return "checkmark.icloud.fill"
-        case .warning:
-            return "exclamationmark.icloud.fill"
-        case .offline:
-            return "icloud.slash.fill"
-        }
-    }
-
-    private var rotatesAPIStatusSymbol: Bool {
-        guard apiStatusDisplayStyle == .statusSymbols else { return false }
-        return isWaitingForAPIStatusResponse
-    }
-
-    private var apiNavigationSubtitleString: String {
-        "\(displayedServerName) • \(apiStatusText)"
-    }
-
-    private var apiNavigationSubtitle: Text {
-        Text(apiNavigationSubtitleString)
+    private var apiStatusLabel: some View {
+        HomeAPIStatusLabel(
+            style: apiStatusDisplayStyle,
+            serverName: displayedServerName,
+            status: apiConnectionStatus,
+            isChecking: isWaitingForAPIStatusResponse
+        )
+        .accessibilityIdentifier("home.apiStatus")
     }
 
     private var pinnedBots: [BotModel] {
@@ -192,11 +114,13 @@ struct MainPage: View {
         NavigationStack(path: $chatNavigationPath) {
             homePage
                 .navigationTitle("Echo UI")
-                .modifier(MainPageAPISubtitleModifier(
-                    isVisible: apiStatusDisplayStyle != .hidden,
-                    subtitle: apiNavigationSubtitle
-                ))
                 .toolbar {
+                    if apiStatusDisplayStyle != .hidden {
+                        ToolbarItem(placement: .largeSubtitle) {
+                            apiStatusLabel.frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        ToolbarItem(placement: .subtitle) { apiStatusLabel }
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("Main Menu", systemImage: "line.3.horizontal") {
                             Button("Settings", systemImage: "gearshape", action: openSettings)
@@ -329,17 +253,7 @@ struct MainPage: View {
                         Button {
                             openAPISettings()
                         } label: {
-                            HStack(spacing: 6) {
-                                if let apiStatusSymbolName {
-                                    Image(systemName: apiStatusSymbolName)
-                                        .font(.caption)
-                                        .foregroundStyle(apiStatusColor)
-                                        .symbolEffect(.rotate, isActive: rotatesAPIStatusSymbol)
-                                }
-                                Text("\(displayedServerName) • \(apiStatusText)")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
+                            apiStatusLabel
                         }
                     }
                 }
@@ -635,20 +549,6 @@ struct MainPage: View {
         if checkingAPIStatusRequestUUID == requestUUID {
             checkingAPIStatusServerUUID = nil
             checkingAPIStatusRequestUUID = nil
-        }
-    }
-}
-
-private struct MainPageAPISubtitleModifier: ViewModifier {
-    let isVisible: Bool
-    let subtitle: Text
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if isVisible {
-            content.navigationSubtitle(subtitle)
-        } else {
-            content
         }
     }
 }

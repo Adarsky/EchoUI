@@ -59,7 +59,6 @@ struct SettingsPageView: View {
                 }
             }
             Section(header: Text("Customization")) {
-                MarkdownInstructionsToggle()
                 NavigationLink(destination: ChatAppearanceSettingsView()) {
                     Label("Chat Appearance", systemImage: "paintpalette")
                 }
@@ -69,15 +68,10 @@ struct SettingsPageView: View {
                 NavigationLink(destination: TokenSpeedChangeView()) {
                     Label("Token Speed", systemImage: "hare")
                 }
-                NavigationLink(destination: AppIconSettingsView()) {
-                    Label("App Icon", systemImage: "app.dashed")
-                }
-                Picker(selection: $apiStatusDisplayStyle) {
-                    ForEach(MainPageAPIStatusDisplayStyle.allCases) { style in
-                        Text(style.displayName).tag(style.rawValue)
-                    }
+                NavigationLink {
+                    APIStatusSettingsView(selection: $apiStatusDisplayStyle)
                 } label: {
-                    Label("Main Page API", systemImage: "network")
+                    Label("Home API Status", systemImage: "network")
                 }
             }
 

@@ -5,9 +5,9 @@ struct MarkdownInstructionsToggle: View {
 
     var body: some View {
         Toggle(isOn: $isEnabled) {
-            Text("Markdown instructions")
-            Text("Ask models to use Markdown and spoiler tags in every chat.")
+            Label("Markdown in All Chats", systemImage: "textformat")
         }
+        .accessibilityHint("Ask models to use Markdown and spoiler tags in their replies.")
         .accessibilityIdentifier("chat.markdown-instructions")
     }
 }

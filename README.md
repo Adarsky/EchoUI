@@ -112,7 +112,7 @@ EchoUI can stream chat responses, load model lists, use optional Bearer token au
 - Persona creation, editing, avatar support, prompt configuration, and per-chat selection.
 - Streaming chat with stop, regenerate, edit, copy, delete, and local history.
 - Live Markdown with headings, nested lists, task lists, quotes, tables, code blocks, links, and images; cached incremental rendering keeps streaming efficient. See [Markdown support and performance](Documentation/Markdown.md).
-- Appearance customization for message bubbles, wallpapers, app icons, animation, and chat presets.
+- Appearance customization for message bubbles, wallpapers, animation, and chat presets.
 - API server management with model loading, status checks, OpenRouter search, balance display, and custom TLS support.
 - Local data storage with cache controls, recovery handling, usage charts, token estimates, and character statistics.
 
@@ -133,7 +133,7 @@ New exports use a self-contained, file-backed SQLite snapshot with the `.fronten
 - `FrontendAI/Core`: shared models, managers, and environment keys.
 - `FrontendAI/Features`: feature modules for API, bots, chat, personas, settings, and usage.
 - `FrontendAI/SharedUI`: reusable views, sheets, and UI components.
-- `FrontendAI/Resources`: asset catalog, app icons, and provider icons.
+- `FrontendAI/Resources`: asset catalog, app icon, and provider icons.
 - `Documentation/Screenshots`: README screenshots.
 
 ## Notes
