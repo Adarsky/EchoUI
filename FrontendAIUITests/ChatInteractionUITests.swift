@@ -2,6 +2,61 @@ import XCTest
 
 final class ChatInteractionUITests: XCTestCase {
     @MainActor
+    func testOpeningChatFromListUsesSelectedCharacter() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--folder-paging-ui-testing"]
+        app.launch()
+
+        for name in ["Travel assistant", "Work assistant"] {
+            let row = app.staticTexts[name]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.scrollViews["chat.messages"].staticTexts["Hello"].waitForExistence(timeout: 5))
+            app.navigationBars.buttons["BackButton"].tap()
+        }
+    }
+
+    @MainActor
+    func testAssistantMessageMenuShowsChatActions() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--branching-chat-ui-testing"]
+        app.launch()
+
+        let reply = app.scrollViews["chat.messages"].staticTexts["The road splits here."]
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        reply.press(forDuration: 1)
+
+        let actions = app.collectionViews.buttons
+        XCTAssertTrue(actions["Copy"].waitForExistence(timeout: 5))
+        for title in ["Edit", "Branch to New Chat", "Select", "Delete"] {
+            XCTAssertTrue(actions[title].exists, "Missing menu action: \(title)")
+        }
+        XCTAssertFalse(app.buttons["chat.delete.confirm"].exists)
+        attachScreenshot(app, name: "Assistant message context menu")
+    }
+
+    @MainActor
+    func testCopyMessageShowsTemporaryConfirmationAtTop() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--branching-chat-ui-testing"]
+        app.launch()
+
+        let message = app.staticTexts["The road splits here."]
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        message.press(forDuration: 1)
+        app.buttons["Copy"].tap()
+
+        let confirmation = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", "Copied to clipboard")
+        ).firstMatch
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 3))
+        XCTAssertLessThan(confirmation.frame.maxY, app.frame.midY)
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
     func testGreetingHasNoControlsButCompletedReplyDoes() {
         let app = XCUIApplication()
         app.launchArguments = ["--streaming-chat-ui-testing", "--chat-controls-ui-testing", "--chat-greeting"]

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ChatAppearancePreviewRow: View {
     @StateObject private var message: ChatMessageModel
+    @Environment(\.chatAppearance) private var appearance
 
     let availableWidth: CGFloat
     let botName: String
@@ -13,14 +14,15 @@ struct ChatAppearancePreviewRow: View {
     }
 
     var body: some View {
-        MessageRow(
-            msg: message,
-            availableWidth: availableWidth,
-            botName: botName,
-            regenerate: { _ in },
-            switchVariant: { _, _ in },
-            onDelete: { _ in }
-        )
-        .allowsHitTesting(false)
+        let isUser = message.isUser
+        let ratio = isUser ? appearance.clampedUserMessageBubbleWidthRatio : appearance.clampedBotMessageBubbleWidthRatio
+        let alignment: Alignment = isUser && !appearance.usesFullWidthLayout(isUser: true) ? .trailing : .leading
+        ChatMessageBubble(message: message)
+            .font(.footnote)
+            .frame(maxWidth: max(1, availableWidth * ratio), alignment: alignment)
+            .frame(maxWidth: .infinity, alignment: alignment)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(isUser ? "You" : botName): \(message.content)")
     }
 }

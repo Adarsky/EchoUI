@@ -5,7 +5,7 @@ import SwiftUI
 /// Exercises the production chat/profile navigation with isolated local data.
 struct CharacterProfileUITestHost: View {
     private let container: ModelContainer
-    private let bot: Bot
+    private let bot: BotModel
     @StateObject private var apiManager: APIManager
     @State private var personaManager: PersonaManager
     @State private var saveCount = 0
@@ -56,7 +56,7 @@ struct CharacterProfileUITestHost: View {
         let personaManager = PersonaManager(defaults: defaults)
         personaManager.selectPersona(alex)
         self.container = container
-        self.bot = bot.asBot()
+        self.bot = bot
         _apiManager = StateObject(wrappedValue: apiManager)
         _personaManager = State(initialValue: personaManager)
     }

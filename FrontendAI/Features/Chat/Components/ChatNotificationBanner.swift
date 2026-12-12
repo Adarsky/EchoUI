@@ -26,9 +26,11 @@ struct ChatNotificationBanner: View {
                     .font(.subheadline.bold())
                     .foregroundStyle(.primary)
 
-                Text(notification.message)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                if let message = notification.message {
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -194,9 +194,9 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         }
 
         var isEmptyPlaceholder: Bool {
+            // Thinking is transient. Only a visible answer or an error belongs in history.
             failure == nil
                 && displayContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && !hasLeadingThink
         }
     }
 
@@ -290,11 +290,13 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     }
 
     var contentForConversation: String? {
-        if variants.indices.contains(currentIndex), variants[currentIndex].failure == nil {
+        let canInclude: (VariantStorage) -> Bool = { variant in
+            variant.failure == nil && (self.isUser || !variant.isEmptyPlaceholder)
+        }
+        if variants.indices.contains(currentIndex), canInclude(variants[currentIndex]) {
             return variants[currentIndex].displayContent
         }
-
-        return variants.last(where: { $0.failure == nil })?.displayContent
+        return variants.last(where: canInclude)?.displayContent
     }
 
     var allVariants: [String] { variants.map(\.displayContent) }
@@ -306,6 +308,11 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         guard !isUser, !isGreeting, !isStreaming else { return false }
         if failure != nil { return hasMultipleVariants }
         return !content.isEmpty || hasThinkingContent || hasMultipleVariants
+    }
+
+    static func hasVisibleAnswer(in text: String) -> Bool {
+        let visible = ThinkingParserState.parsed(from: text).chunk.displayContent
+        return !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     init(
@@ -333,7 +340,7 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         }
         var restoredIndex = clampedIndex
 
-        if restorePersistedFailures && !isUser {
+        if restorePersistedFailures && !isUser && restoredVariants.count > 1 {
             let retainedIndices = restoredVariants.indices.filter {
                 !restoredVariants[$0].isEmptyPlaceholder
             }

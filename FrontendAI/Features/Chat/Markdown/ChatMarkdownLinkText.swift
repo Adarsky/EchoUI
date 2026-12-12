@@ -31,6 +31,8 @@ struct ChatMarkdownLinkText: UIViewRepresentable {
     func updateUIView(_ paragraph: ChatMarkdownParagraphView, context: Context) {
         let view = paragraph.textView
         context.coordinator.openURL = openURL
+        context.coordinator.clipboard = context.environment.chatClipboard
+        view.didCopy = context.environment.chatClipboard.didCopy
         view.updateReveal(reveal)
         let font = context.environment.font ?? .body
         let resolvedFont = font.resolve(in: context.environment.fontResolutionContext)

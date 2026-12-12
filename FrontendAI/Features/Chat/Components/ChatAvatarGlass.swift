@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ChatAvatarGlass: ViewModifier {
-    static let photoDiameter: CGFloat = 34
+    static let photoDiameter: CGFloat = 42
     // The original wave was drawn on a 44 pt canvas around a 34 pt avatar.
     static let referencePhotoDiameter: CGFloat = 34
 

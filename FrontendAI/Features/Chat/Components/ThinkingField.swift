@@ -45,6 +45,7 @@ private struct ThinkingReasoningSheet: View {
     @ObservedObject var msg: ChatMessageModel
     @Environment(\.chatAppearance) private var chatAppearance
     @State private var revealedSpoilers: Set<Int> = []
+    @State private var notification: ChatNotification?
 
     private var titleText: String {
         guard let thinkingDurationText = msg.thinkingDurationText else { return "Thinking complete" }
@@ -79,6 +80,7 @@ private struct ThinkingReasoningSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, 20)
         .padding(.top, 20)
+        .chatNotifications($notification)
     }
 }
 

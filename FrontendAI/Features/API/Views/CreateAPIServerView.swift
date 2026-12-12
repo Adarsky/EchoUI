@@ -258,9 +258,7 @@ struct CreateAPIServerView: View {
             Button {
                 openOpenRouterModelSearch()
             } label: {
-                NavigationLink(destination: TokenSpeedChangeView()) {
-                    Label(selectedModel.isEmpty ? "Search OpenRouter models" : selectedModel, systemImage: "magnifyingglass")
-                }
+                Label(selectedModel.isEmpty ? "Search OpenRouter models" : selectedModel, systemImage: "magnifyingglass")
             }
         } else {
             TextField("Model ID (e.g. z-ai/glm-5v-turbo)", text: $selectedModel)

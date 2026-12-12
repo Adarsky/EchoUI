@@ -2,8 +2,8 @@ import SwiftUI
 
 struct ChatSendHistoryEffect: ViewModifier {
     let startY: CGFloat?
-    static let viewportSpace = "chat.send-scroll"
-    static let contentSpace = "chat.message-content"
+    nonisolated static let viewportSpace = "chat.send-scroll"
+    nonisolated static let contentSpace = "chat.message-content"
 
     func body(content: Content) -> some View {
         content.visualEffect { content, geometry in

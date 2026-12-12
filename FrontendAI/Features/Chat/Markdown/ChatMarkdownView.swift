@@ -6,7 +6,7 @@ struct ChatMarkdownView: View {
     var textColor: Color = .primary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 24) {
             ForEach(blocks) { block in
                 ChatMarkdownBlockView(block: block)
                     .equatable()

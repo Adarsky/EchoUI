@@ -56,6 +56,8 @@ struct PrivateUsageAndBackupTests {
         let schema = StoreSchema.make()
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)])
         let bot = makeBot("Backup character")
+        #expect(!bot.isArchived)
+        bot.isArchived = true
         container.mainContext.insert(bot)
         let history = ChatHistory(messages: [ChatMessageEntity(text: "Durable backup text", isUser: true, index: 0)], bot: bot)
         container.mainContext.insert(history)
@@ -66,6 +68,9 @@ struct PrivateUsageAndBackupTests {
         defer { try? FileManager.default.removeItem(at: validated.deletingLastPathComponent()) }
         let restored = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: validated, cloudKitDatabase: .none)])
         #expect(try restored.mainContext.fetch(FetchDescriptor<ChatMessageEntity>()).map(\.text) == ["Durable backup text"])
+        let restoredBot = try #require(restored.mainContext.fetch(FetchDescriptor<BotModel>()).first)
+        #expect(restoredBot.id == bot.id)
+        #expect(restoredBot.isArchived)
     }
 
     @Test func invalidScheduledRestoreLeavesActiveFilesUntouched() throws {

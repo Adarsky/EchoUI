@@ -8,7 +8,7 @@ struct LocalDataRecoveryView: View {
     @State private var snapshot = StoreRecoverySnapshot(activeFiles: [], backupDirectories: [], pendingRestoreBackupName: nil)
     @State private var backupPendingRestore: StoreBackupSnapshot?
     @State private var exportDocument: FrontendAIBackupDocument?
-    @State private var exportFileName = PortableStoreBackup.defaultFileName()
+    @State private var didExportBackup = false
     @State private var recoveryMessage: StoreRecoveryMessage?
     @State private var isShowingRestoreConfirmation = false
     @State private var isShowingRestartNotice = false
@@ -41,6 +41,13 @@ struct LocalDataRecoveryView: View {
                 Text("Portable Backup")
             } footer: {
                 Text("Backup files contain all local chats, including private conversations. Export and restore require device authentication.")
+            }
+
+            Section {
+                Button("Create Local Backup", systemImage: "externaldrive.badge.plus", action: createLocalBackup)
+                    .disabled(snapshot.activeFiles.isEmpty)
+            } footer: {
+                Text("Save a recovery copy inside the app without opening Files. It appears under Backups below. This copy stays on this device and is removed if the app is deleted.")
             }
 
             Section("Active Store") {
@@ -122,37 +129,23 @@ struct LocalDataRecoveryView: View {
         .disabled(operationID != nil)
         .overlay {
             if operationID != nil {
-                ProgressView(operationLabel)
+                VStack(spacing: 16) {
+                    ProgressView(operationLabel)
+                    Button("Cancel", role: .cancel, action: cancelSensitiveOperation)
+                }
                     .padding(20)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
             }
         }
         .navigationTitle("Local Data Recovery")
         .navigationBarTitleDisplayMode(.inline)
-        .fileExporter(
-            isPresented: $isShowingExporter,
-            item: exportDocument,
-            contentTypes: [.frontendAIBackup],
-            defaultFilename: exportFileName
-        ) { result in
-            clearExportDocument()
-            backupAccess.lock()
-            guard scenePhase != .background else { return }
-            switch result {
-            case .success:
-                recoveryMessage = StoreRecoveryMessage(
-                    title: "Backup Exported",
-                    message: "The portable backup file was saved."
-                )
-            case let .failure(error):
-                recoveryMessage = StoreRecoveryMessage(
-                    title: "Export Failed",
-                    message: error.localizedDescription
-                )
+        .sheet(isPresented: $isShowingExporter, onDismiss: finishExport) {
+            if let exportDocument {
+                BackupFileExporter(document: exportDocument) { exported in
+                    didExportBackup = exported
+                    isShowingExporter = false
+                }
             }
-        } onCancellation: {
-            clearExportDocument()
-            backupAccess.lock()
         }
         .fileImporter(
             isPresented: $isShowingImporter,
@@ -195,9 +188,12 @@ struct LocalDataRecoveryView: View {
         operationTask = nil
         operationID = nil
         backupAccess.lock()
+        // Keep the source file alive until the picker has finished dismissing.
+        // Deleting it while Files is copying can interrupt the export.
+        if !isShowingExporter { clearExportDocument() }
         isShowingExporter = false
+        didExportBackup = false
         isShowingImporter = false
-        clearExportDocument()
         isShowingRestoreConfirmation = false
         backupPendingRestore = nil
         isShowingCleanupConfirmation = false
@@ -205,8 +201,21 @@ struct LocalDataRecoveryView: View {
     }
 
     private func clearExportDocument() {
-        exportDocument?.removeTemporaryFile()
+        guard let document = exportDocument else { return }
         exportDocument = nil
+        Task { await StoreBackupWorker.shared.removeExport(document) }
+    }
+
+    private func finishExport() {
+        clearExportDocument()
+        backupAccess.lock()
+        if didExportBackup, scenePhase != .background {
+            recoveryMessage = StoreRecoveryMessage(
+                title: "Backup Exported",
+                message: "The portable backup file was saved."
+            )
+        }
+        didExportBackup = false
     }
 
     private func performOperation(
@@ -223,6 +232,7 @@ struct LocalDataRecoveryView: View {
                 if operationID == id {
                     operationID = nil
                     operationTask = nil
+                    if !isShowingExporter { backupAccess.lock() }
                 }
             }
             do {
@@ -249,15 +259,31 @@ struct LocalDataRecoveryView: View {
     ) {
         performOperation("Export Failed") {
             guard try await backupAccess.authorizeBackupAccess() else { return }
-            let document = try await StoreBackupWorker.shared.export(files: files, snapshotLiveStore: snapshotLiveStore)
+            let document = try await StoreBackupWorker.shared.export(
+                files: files, snapshotLiveStore: snapshotLiveStore, prefix: prefix
+            )
             guard !Task.isCancelled, backupAccess.isUnlocked, scenePhase != .background else {
-                document.removeTemporaryFile()
+                await StoreBackupWorker.shared.removeExport(document)
                 return
             }
             clearExportDocument()
             exportDocument = document
-            exportFileName = PortableStoreBackup.defaultFileName(prefix: prefix)
+            didExportBackup = false
             isShowingExporter = true
+        }
+    }
+
+    private func createLocalBackup() {
+        performOperation("Could Not Create Backup", progress: "Saving local backup…") {
+            guard try await backupAccess.authorizeBackupAccess() else { return }
+            _ = try await StoreBackupWorker.shared.createLocalBackup(files: snapshot.activeFiles)
+            try Task.checkCancellation()
+            snapshot = await StoreBackupWorker.shared.snapshot()
+            try Task.checkCancellation()
+            recoveryMessage = StoreRecoveryMessage(
+                title: "Local Backup Created",
+                message: "The recovery copy is listed under Backups. You can restore it here or export it later. It is stored only inside this app on this device."
+            )
         }
     }
 

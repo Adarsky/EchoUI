@@ -5,6 +5,7 @@ import SwiftUI
 struct MessageEditorUITestHost: View {
     @StateObject private var message: ChatMessageModel
     @State private var inputText = ""
+    @State private var selectedMessageIDs: Set<UUID>?
     @State private var savedEdits = 0
 
     init() {
@@ -29,13 +30,13 @@ struct MessageEditorUITestHost: View {
                         placeholder: "Message"
                     )
                 ),
-                bindings: ChatScreenBindings(inputText: $inputText),
+                bindings: ChatScreenBindings(inputText: $inputText, selectedMessageIDs: $selectedMessageIDs),
                 actions: ChatScreenActions(
                     messages: .init(
                         regenerate: { _ in },
                         switchVariant: { _, _ in },
                         edit: { _ in savedEdits += 1 },
-                        delete: { _ in },
+                        delete: { _ in false },
                         branch: { _ in }
                     ),
                     composer: .init(send: {}, stop: {})

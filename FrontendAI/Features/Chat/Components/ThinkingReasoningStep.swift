@@ -40,7 +40,8 @@ struct ThinkingReasoningStep: View {
             let height = geometry.size.height
             let contentHeight = height - (isLast ? 0 : stepSpacing)
             let center = min(firstLineCenter, max(0, contentHeight / 2))
-            let end = isLast ? max(center, height - 2) : height
+            let dotTop = center - dotDiameter / 2
+            let dotBottom = center + dotDiameter / 2
             let visible = hasAppeared || !isNew || !isStreaming || reduceMotion
             let lineColor = Color.secondary.opacity(0.55)
 
@@ -48,19 +49,20 @@ struct ThinkingReasoningStep: View {
                 if !isFirst {
                     Rectangle()
                         .fill(lineColor)
-                        .frame(width: 1.5, height: center)
+                        .frame(width: 1.5, height: max(0, dotTop))
                 }
-                Rectangle()
-                    .fill(lineColor)
-                    .frame(width: 1.5, height: visible ? end - center : 0)
-                    .offset(y: center)
-                    .animation(isStreaming && !reduceMotion ? .easeOut(duration: 0.26) : nil, value: end)
+                if !isLast {
+                    Rectangle()
+                        .fill(lineColor)
+                        .frame(width: 1.5, height: visible ? max(0, height - dotBottom) : 0)
+                        .offset(y: dotBottom)
+                }
                 Circle()
                     .fill(.secondary)
                     .frame(width: dotDiameter, height: dotDiameter)
                     .scaleEffect(visible ? 1 : 0.15)
                     .opacity(visible ? 1 : 0)
-                    .offset(y: center - dotDiameter / 2)
+                    .offset(y: dotTop)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }

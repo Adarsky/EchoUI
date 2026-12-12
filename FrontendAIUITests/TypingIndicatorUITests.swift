@@ -49,6 +49,19 @@ final class TypingIndicatorUITests: XCTestCase {
     }
 
     @MainActor
+    func testStoppingDuringThinkingRemovesTheUnansweredRow() {
+        let app = launch()
+        app.buttons["streaming.send"].tap()
+        app.buttons["streaming.think"].tap()
+        let thinking = app.buttons["chat.thinking"]
+        XCTAssertTrue(thinking.waitForExistence(timeout: 5))
+        app.buttons["Stop generating"].tap()
+        XCTAssertTrue(thinking.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Regenerate response"].exists)
+        XCTAssertFalse(indicator(in: app).exists)
+    }
+
+    @MainActor
     func testPulseRestartsAfterBackgroundingWithoutMovingItsLayout() throws {
         let app = launch()
         app.buttons["streaming.send"].tap()

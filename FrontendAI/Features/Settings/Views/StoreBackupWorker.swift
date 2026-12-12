@@ -9,9 +9,31 @@ actor StoreBackupWorker {
         StoreRecoveryManager.recoverySnapshot()
     }
 
-    func export(files: [StoreRecoveryFileSnapshot], snapshotLiveStore: Bool) throws -> FrontendAIBackupDocument {
+    func export(
+        files: [StoreRecoveryFileSnapshot],
+        snapshotLiveStore: Bool,
+        prefix: String = "FrontendAI"
+    ) throws -> FrontendAIBackupDocument {
         try Task.checkCancellation()
-        return FrontendAIBackupDocument(url: try PortableStoreBackup.makeBackupFile(from: files, snapshotLiveStore: snapshotLiveStore))
+        let url = try PortableStoreBackup.makeBackupFile(from: files, snapshotLiveStore: snapshotLiveStore)
+        do {
+            try Task.checkCancellation()
+            let destination = url.deletingLastPathComponent()
+                .appendingPathComponent(PortableStoreBackup.defaultFileName(prefix: prefix))
+            try FileManager.default.moveItem(at: url, to: destination)
+            return FrontendAIBackupDocument(url: destination)
+        } catch {
+            FrontendAIBackupDocument(url: url).removeTemporaryFile()
+            throw error
+        }
+    }
+
+    func removeExport(_ document: FrontendAIBackupDocument) {
+        document.removeTemporaryFile()
+    }
+
+    func createLocalBackup(files: [StoreRecoveryFileSnapshot]) throws -> StoreBackupSnapshot {
+        try LocalStoreBackup.create(from: files)
     }
 
     func importFile(at url: URL) throws -> StoreBackupSnapshot {

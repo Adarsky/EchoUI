@@ -19,7 +19,8 @@ struct ChatAutoScrollState {
         isUserScrolling: Bool,
         bottomThreshold: CGFloat
     ) {
-        let userMovedUp = isUserScrolling && current.visibleTop < previous.visibleTop
+        // Rebounding from an overscroll moves the viewport up while it is still at the end.
+        let userMovedUp = isUserScrolling && current.visibleTop < previous.visibleTop && current.distanceToBottom > 0
         let userReturnedToBottom = isUserScrolling &&
             current.visibleTop > previous.visibleTop &&
             current.isNearBottom(within: bottomThreshold)

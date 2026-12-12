@@ -3,6 +3,7 @@ import SwiftUI
 @MainActor
 final class ChatMarkdownLinkCoordinator: NSObject, UITextViewDelegate {
     var openURL: OpenURLAction
+    var clipboard = ChatClipboard()
     var lastText: AttributedString?
     var lastFont: Font.Resolved?
     var lastColor: Color.Resolved?
@@ -28,8 +29,8 @@ final class ChatMarkdownLinkCoordinator: NSObject, UITextViewDelegate {
 
     func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
         guard case .link(let url) = textItem.content else { return nil }
-        let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
-            UIPasteboard.general.string = url.absoluteString
+        let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [clipboard] _ in
+            clipboard.copy(url.absoluteString)
         }
         // No web preview or default Open action: a hold only exposes the URL and Copy.
         return UITextItem.MenuConfiguration(preview: nil, menu: UIMenu(title: url.absoluteString, children: [copy]))

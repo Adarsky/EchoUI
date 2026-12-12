@@ -4,6 +4,8 @@ import SwiftUI
 
 @MainActor
 class APIManager: ObservableObject {
+    let balanceCache = OpenRouterBalanceCache()
+
     @Published var selectedServer: APIServer? {
         didSet {
             selectedServerUUID = selectedServer?.uuid.uuidString ?? ""

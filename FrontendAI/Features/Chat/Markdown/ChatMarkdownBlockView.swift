@@ -35,15 +35,19 @@ struct ChatMarkdownBlockView: View, Equatable {
                 }
             }
         case .listItem(let ordinal):
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if let checked = block.taskChecked {
-                    Image(systemName: checked ? "checkmark.square" : "square")
-                        .accessibilityLabel(checked ? "Completed" : "Not completed")
-                } else {
-                    Text(orderedList ? "\(ordinal)." : "•")
-                        .monospacedDigit()
-                        .accessibilityHidden(!orderedList)
+            HStack(alignment: .top, spacing: 8) {
+                Group {
+                    if let checked = block.taskChecked {
+                        Image(systemName: checked ? "checkmark.square" : "square")
+                            .accessibilityLabel(checked ? "Completed" : "Not completed")
+                    } else {
+                        Text(orderedList ? "\(ordinal)." : "•")
+                            .monospacedDigit()
+                            .accessibilityHidden(!orderedList)
+                    }
                 }
+                .fixedSize()
+                .layoutPriority(1)
                 children
             }
         case .table(let columns):

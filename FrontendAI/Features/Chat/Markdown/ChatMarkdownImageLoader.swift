@@ -18,6 +18,11 @@ actor ChatMarkdownImageLoader {
         cache.countLimit = 24
     }
 
+    /// Restore an already loaded image without starting a download.
+    func cachedImage(at url: URL) -> UIImage? {
+        cache.object(forKey: url as NSURL)
+    }
+
     func image(at url: URL) async throws -> UIImage? {
         guard ChatMarkdownImageURLPolicy.allows(url) else {
             throw ChatMarkdownImageDownloadError.blockedAddress

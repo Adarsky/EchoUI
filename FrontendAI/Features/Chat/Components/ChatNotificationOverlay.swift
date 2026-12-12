@@ -51,7 +51,8 @@ struct ChatNotificationOverlay: View {
     @MainActor
     private func announceAndDismiss() async {
         guard let presented = notification else { return }
-        AccessibilityNotification.Announcement("\(presented.title). \(presented.message)").post()
+        let announcement = [presented.title, presented.message].compactMap { $0 }.joined(separator: ". ")
+        AccessibilityNotification.Announcement(announcement).post()
 
         // Errors remain available to read; VoiceOver users dismiss confirmations at their own pace.
         guard presented.kind == .success, !voiceOverEnabled else { return }

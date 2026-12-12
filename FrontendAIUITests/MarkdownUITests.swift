@@ -2,6 +2,29 @@ import XCTest
 
 final class MarkdownUITests: XCTestCase {
     @MainActor
+    func testListItemsUseMessageWidthAndStartBesideTheirMarkers() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--markdown-ui-testing", "--markdown-lists-ui-testing"]
+        app.launch()
+
+        let paragraph = renderedText("Their path led through a valley where apple trees grew beside the river and green moss covered the stones.", in: app)
+        let bullet = renderedText("The Sunken Orchard, where apple trees grew upside down and the echoes of laughter had turned to moss.", in: app)
+        let numbered = renderedText("The Bridge of Unkept Oaths, a stone arch that crumbled behind them with every step.", in: app)
+        let marker = renderedText("3.", in: app)
+        for element in [paragraph, bullet, numbered, marker] {
+            XCTAssertTrue(element.waitForExistence(timeout: 5))
+        }
+
+        for item in [bullet, numbered] {
+            let availableWidth = paragraph.frame.maxX - item.frame.minX
+            XCTAssertGreaterThan(item.frame.width, availableWidth * 0.85)
+        }
+        XCTAssertEqual(numbered.frame.minY, marker.frame.minY, accuracy: 3)
+        attachScreenshot(app, name: "Multiline Markdown lists")
+    }
+
+    @MainActor
     func testOpenItalicIsFormattedBeforeClosingMarkerArrives() {
         let app = XCUIApplication()
         app.launchArguments = ["--markdown-ui-testing"]

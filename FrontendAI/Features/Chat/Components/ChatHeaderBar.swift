@@ -36,7 +36,8 @@ struct ChatHeaderBar: View {
             Image(systemName: bot.avatarSystemName)
                 .resizable()
                 .scaledToFit()
-                .frame(width: 26, height: 26)
+                .padding(4)
+                .frame(width: ChatAvatarGlass.photoDiameter, height: ChatAvatarGlass.photoDiameter)
                 .foregroundStyle(.primary)
         }
     }
@@ -52,7 +53,7 @@ struct ChatHeaderBar: View {
             date: "Today",
             isPinned: false,
             greeting: "Hi!",
-            avatarData: nil
+            avatarData: UIImage(resource: .appIconPreview).pngData()
         ),
         isGenerating: true,
         showCharacterProfile: .constant(false)

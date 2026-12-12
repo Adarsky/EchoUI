@@ -8,6 +8,8 @@ struct ChatListRow: View {
     let isPinned: Bool
     let draft: String?
     let avatarImage: Image
+    let avatarBackground: Color?
+    let subtitleUsesMarkdown: Bool
 
     init(
         title: String,
@@ -15,7 +17,9 @@ struct ChatListRow: View {
         date: String,
         isPinned: Bool,
         draft: String? = nil,
-        avatarImage: Image
+        avatarImage: Image,
+        avatarBackground: Color? = nil,
+        subtitleUsesMarkdown: Bool = true
     ) {
         self.title = title
         self.subtitle = subtitle
@@ -23,13 +27,13 @@ struct ChatListRow: View {
         self.isPinned = isPinned
         self.draft = draft
         self.avatarImage = avatarImage
+        self.avatarBackground = avatarBackground
+        self.subtitleUsesMarkdown = subtitleUsesMarkdown
     }
 
     var body: some View {
         HStack(spacing: 12) {
-            avatarImage
-                .resizable()
-                .scaledToFill()
+            avatar
                 .frame(width: 55, height: 55)
                 .clipShape(Circle())
 
@@ -45,7 +49,7 @@ struct ChatListRow: View {
                         .foregroundStyle(.orange)
                         .lineLimit(2)
                 } else {
-                    Text(renderedChatListSubtitle(from: singleLineSubtitle))
+                    Text(displayedSubtitle)
                         .font(.subheadline)
                         .foregroundColor(.gray)
                         .lineLimit(2)
@@ -70,6 +74,27 @@ struct ChatListRow: View {
             .frame(maxHeight: .infinity, alignment: .trailing)
         }
         .frame(height: 70)
+    }
+
+    @ViewBuilder
+    private var avatar: some View {
+        if let avatarBackground {
+            avatarImage
+                .font(.title2)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(avatarBackground)
+        } else {
+            avatarImage
+                .resizable()
+                .scaledToFill()
+        }
+    }
+
+    private var displayedSubtitle: AttributedString {
+        subtitleUsesMarkdown
+            ? renderedChatListSubtitle(from: singleLineSubtitle)
+            : AttributedString(singleLineSubtitle)
     }
 
     private var singleLineSubtitle: String {

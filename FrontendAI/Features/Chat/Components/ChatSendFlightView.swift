@@ -18,11 +18,14 @@ struct ChatSendFlightView: View {
         let y = source.minY + (target.minY - source.minY) * progress
         let width = source.width + (target.width - source.width) * progress
         let height = source.height + (target.height - source.height) * progress
-        let radius = flight.source.cornerRadius + (CGFloat(appearance.clampedUserMessageBubbleCornerRadius) - flight.source.cornerRadius) * progress
+        let fullWidth = appearance.usesFullWidthLayout(isUser: true)
+        let targetLeadingInset = fullWidth ? 0 : ChatMessageBubble.contentInset
+        let targetRadius = fullWidth ? 0 : CGFloat(appearance.clampedUserMessageBubbleCornerRadius)
+        let radius = flight.source.cornerRadius + (targetRadius - flight.source.cornerRadius) * progress
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
         ZStack(alignment: .topLeading) {
-            if !appearance.userBubbleTransparent {
+            if !appearance.userBubbleTransparent && !fullWidth {
                 shape.fill(ChatAppearanceColor.makeColor(
                     red: appearance.userBubbleRed, green: appearance.userBubbleGreen,
                     blue: appearance.userBubbleBlue, opacity: appearance.userBubbleOpacity
@@ -37,8 +40,8 @@ struct ChatSendFlightView: View {
 
             ChatMessageBubble(message: flight.message, showsBackground: false)
                 .frame(width: target.width, height: target.height, alignment: .topLeading)
-                .offset(x: (flight.source.textLeadingInset - 12) * (1 - progress),
-                        y: (flight.source.textVerticalInset - 12) * (1 - progress))
+                .offset(x: (flight.source.textLeadingInset - targetLeadingInset) * (1 - progress),
+                        y: (flight.source.textVerticalInset - ChatMessageBubble.contentInset) * (1 - progress))
                 .opacity(destinationOpacity)
         }
         .frame(width: width, height: height, alignment: .topLeading)

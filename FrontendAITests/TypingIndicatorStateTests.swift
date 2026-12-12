@@ -94,6 +94,27 @@ struct TypingIndicatorStateTests {
         #expect(message.isDiscardableEmptyAssistantPlaceholder)
     }
 
+    @Test(arguments: ["<think>Processing", "<think></think>", "<think>Processing</think> \n"])
+    @MainActor
+    func thinkingWithoutAnAnswerIsTransient(_ raw: String) {
+        #expect(!ChatMessageModel.hasVisibleAnswer(in: raw))
+        #expect(ChatMessageModel.hasVisibleAnswer(in: "<think>Processing</think>Answer"))
+        let reply = ChatMessageModel(content: raw, isUser: false)
+        reply.setStreaming(true)
+        #expect(reply.hasThinkingContent)
+        #expect(!reply.hasPersistableVariant)
+        #expect(reply.contentForConversation == nil)
+        reply.finalizeThinkingNow()
+        reply.setStreaming(false)
+        #expect(reply.isDiscardableEmptyAssistantPlaceholder)
+
+        let restored = ChatMessageModel(content: raw, isUser: false,
+                                        variants: ["First reply", raw], currentIndex: 1,
+                                        restorePersistedFailures: true)
+        #expect(restored.allVariants == ["First reply"])
+        #expect(restored.contentForConversation == "First reply")
+    }
+
     @Test
     @MainActor
     func savingAnEmptyRegenerationKeepsCompletedVariantsWithoutMutatingTheStream() {

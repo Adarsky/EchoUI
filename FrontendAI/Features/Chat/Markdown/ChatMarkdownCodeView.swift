@@ -4,6 +4,7 @@ struct ChatMarkdownCodeView: View {
     let code: AttributedString
     let language: String?
     @Environment(\.chatRevealedSpoilers) private var revealedSpoilers
+    @Environment(\.chatClipboard) private var clipboard
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -34,6 +35,6 @@ struct ChatMarkdownCodeView: View {
     }
 
     private func copyCode() {
-        UIPasteboard.general.string = String(code.characters)
+        clipboard.copy(String(code.characters))
     }
 }

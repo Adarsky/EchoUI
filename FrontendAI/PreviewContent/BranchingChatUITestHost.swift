@@ -1,14 +1,14 @@
 #if DEBUG
+import Network
 import SwiftData
 import SwiftUI
 
 struct BranchingChatUITestHost: View {
-    private let container: ModelContainer
-    private let bot: Bot
     @StateObject private var apiManager = APIManager()
     @State private var personaManager = PersonaManager()
 
-    init() {
+    // Retain the seeded store when SwiftUI rebuilds the host after the test server starts.
+    private static let fixture: (container: ModelContainer, bot: BotModel, server: BranchPreviewReplyServer?) = {
         let schema = Schema([
             BotModel.self, APIServer.self, PersonaModel.self,
             ChatHistory.self, ChatMessageEntity.self, ChatFolder.self
@@ -22,36 +22,135 @@ struct BranchingChatUITestHost: View {
             iconColorName: "blue", isPinned: false, greeting: "Welcome to the chat."
         )
         container.mainContext.insert(bot)
-        let fork = ChatMessageEntity(text: "The road splits here.", isUser: false, index: 2)
-        let parent = ChatHistory(messages: [
-            ChatMessageEntity(text: bot.greeting, isUser: false, index: 0, isGreeting: true),
+        let usesOldHistory = ProcessInfo.processInfo.arguments.contains("--chat-old-branch")
+        let historyDate = usesOldHistory ? Date(timeIntervalSince1970: 1_754_006_400) : .now
+        var messages = [
+            ChatMessageEntity(text: bot.greeting, isUser: false, index: 0, isGreeting: usesOldHistory ? nil : true),
             ChatMessageEntity(text: "Take the left path.", isUser: true, index: 1),
-            fork,
-            ChatMessageEntity(text: "Only in the original chat.", isUser: true, index: 3)
-        ], bot: bot)
+        ]
+        if usesOldHistory {
+            messages += (2...12).map { index in
+                ChatMessageEntity(text: "Earlier message \(index).", isUser: true, index: index)
+            }
+            messages.append(ChatMessageEntity(text: "The river leads north.", isUser: false, index: messages.count))
+            messages.append(ChatMessageEntity(text: "Should we turn back?", isUser: true, index: messages.count))
+        }
+        let fork = ChatMessageEntity(text: "The road splits here.", isUser: false, index: messages.count)
+        messages.append(fork)
+        messages.append(ChatMessageEntity(text: "Only in the original chat.", isUser: true, index: messages.count))
+        if ProcessInfo.processInfo.arguments.contains("--chat-reopened-story") {
+            if ProcessInfo.processInfo.arguments.contains("--chat-long-history") {
+                for index in 0..<80 {
+                    messages.append(ChatMessageEntity(text: "Earlier turn \(index).", isUser: index.isMultiple(of: 2),
+                                                      index: messages.count))
+                }
+            }
+            let story = String(repeating: "The clockmaker walked through the village. ", count: 16)
+            let reply = "I’m glad you liked the story. We can follow the clockmaker back home or see what happens on the next trip to the mountains. Which path sounds good?"
+            messages.append(ChatMessageEntity(text: story, isUser: false, index: messages.count))
+            messages.append(ChatMessageEntity(text: "Cool!", isUser: true, index: messages.count))
+            messages.append(ChatMessageEntity(text: reply, isUser: false, index: messages.count))
+            var appearance = ChatAppearanceSnapshot.global()
+            appearance.botMessageBubbleWidthRatio = 1
+            appearance.botBubbleTransparent = true
+            let chatID = ChatAppearanceStore.chatID(botID: bot.id, firstMessageID: messages.first?.id)
+            ChatAppearanceStore.save(appearance, to: .chat, botID: bot.id, chatID: chatID, bumpRevision: false)
+        }
+        let parent = ChatHistory(messages: messages, date: historyDate, bot: bot)
         container.mainContext.insert(parent)
         var selected = parent
-        if ProcessInfo.processInfo.arguments.contains("--chat-existing-branch") {
+        if usesOldHistory || ProcessInfo.processInfo.arguments.contains("--chat-existing-branch") {
             let branch = ChatHistoryPersistence.createBranch(
                 from: parent, throughMessageID: fork.id, context: container.mainContext
             )!
-            branch.messages.append(ChatMessageEntity(text: "Only in this branch.", isUser: true, index: 3))
+            if !usesOldHistory {
+                branch.messages.append(ChatMessageEntity(text: "Only in this branch.", isUser: true, index: 3))
+            }
             selected = branch
         }
         try! container.mainContext.save()
         UserDefaults.standard.set(selected.selectionIdentifier,
                                   forKey: "lastOpenedChatHistory.\(bot.id.uuidString.lowercased())")
-        self.container = container
-        self.bot = bot.asBot()
-    }
+        let needsReplyServer = usesOldHistory || ProcessInfo.processInfo.arguments.contains("--chat-pending-reply")
+        return (container, bot, needsReplyServer ? try? BranchPreviewReplyServer() : nil)
+    }()
 
     var body: some View {
         NavigationStack {
-            ChatView(bot: bot)
+            if ProcessInfo.processInfo.arguments.contains("--chat-reopened-story") {
+                NavigationLink("Open chat") { ChatView(bot: Self.fixture.bot) }
+            } else {
+                ChatView(bot: Self.fixture.bot)
+            }
         }
-        .modelContainer(container)
+        .modelContainer(Self.fixture.container)
         .environmentObject(apiManager)
         .environment(personaManager)
+        .task {
+            guard let port = await Self.fixture.server?.start() else { return }
+            apiManager.selectedServer = APIServer(name: "Branch test", baseURL: "http://127.0.0.1:\(port)",
+                                                  selectedModel: "fixture", type: .openai)
+        }
+    }
+}
+
+/// Serves a delayed OpenAI-compatible response over loopback for the production chat flow.
+private final class BranchPreviewReplyServer: Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "BranchPreviewReplyServer")
+
+    init() throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: parameters)
+    }
+
+    func start() async -> UInt16? {
+        await withCheckedContinuation { continuation in
+            listener.stateUpdateHandler = { [listener] state in
+                switch state {
+                case .ready:
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(returning: listener.port?.rawValue)
+                case .failed, .cancelled:
+                    listener.stateUpdateHandler = nil
+                    continuation.resume(returning: nil)
+                default:
+                    break
+                }
+            }
+            listener.newConnectionHandler = { [queue] connection in
+                connection.start(queue: queue)
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 64_000) { _, _, _, error in
+                    guard error == nil else { connection.cancel(); return }
+                    Self.respond(on: connection, queue: queue)
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    deinit { listener.cancel() }
+
+    private static func respond(on connection: NWConnection, queue: DispatchQueue) {
+        let events = [makeEvent("<think>Checking the route."),
+                      makeEvent("</think>The river is clear."),
+                      makeEvent(" Go."),
+                      "data: [DONE]\r\n\r\n"]
+        let contentLength = events.reduce(0) { $0 + $1.utf8.count }
+        let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(contentLength)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(headers.utf8), completion: .contentProcessed { _ in })
+        for (index, event) in events.enumerated() {
+            queue.asyncAfter(deadline: .now() + 0.5 + Double(index) * 2) {
+                connection.send(content: Data(event.utf8), completion: .contentProcessed { error in
+                    if error != nil || index == events.count - 1 { connection.cancel() }
+                })
+            }
+        }
+    }
+
+    private static func makeEvent(_ content: String) -> String {
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\(content)\"},\"finish_reason\":null}]}\r\n\r\n"
     }
 }
 #endif

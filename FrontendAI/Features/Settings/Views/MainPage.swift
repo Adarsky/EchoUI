@@ -9,6 +9,9 @@ struct MainPage: View {
     @State private var chatNavigationPath: [MainPageRoute] = []
     @State private var botForFolderAssignment: BotModel?
     @State private var draftsByBotID: [UUID: String] = [:]
+    @State private var isArchiveRevealed = false
+    @State private var showsArchiveError = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 
     @State private var botToDelete: BotModel? = nil
@@ -89,12 +92,27 @@ struct MainPage: View {
 
     private var visibleBots: [BotModel] {
         PrivateChatVisibility.visibleBots(
-            from: bots,
+            from: activeBots,
             folders: chatFolders,
             foldersEnabled: chatFoldersEnabled,
             selectedFolderID: selectedChatFolderID,
             unlockedPrivateFolderID: privateChatAccess.isUnlocked ? selectedChatFolderID : nil
         )
+    }
+
+    private var activeBots: [BotModel] {
+        bots.filter { !$0.isArchived }
+    }
+
+    private var archiveScope: ChatArchiveScope {
+        if let folder = selectedChatFolder, folder.isPrivate {
+            return .privateFolder(folder.id)
+        }
+        return .regular
+    }
+
+    private var canShowArchive: Bool {
+        selectedChatFolder?.isPrivate != true || privateChatAccess.isUnlocked
     }
 
     private var folderSignature: String {
@@ -125,13 +143,16 @@ struct MainPage: View {
                         Menu("Main Menu", systemImage: "line.3.horizontal") {
                             Button("Settings", systemImage: "gearshape", action: openSettings)
                             Button("Personas", systemImage: "person.2", action: openPersonas)
+                            Button("Archived Chats", systemImage: "archivebox", action: openArchive)
+                                .disabled(!canShowArchive)
+                                .accessibilityIdentifier("home.archive.open")
                             Button("New Character", systemImage: "plus", action: createCharacter)
                         }
                         .labelStyle(.iconOnly)
                     }
                 }
                 .navigationDestination(for: MainPageRoute.self) { route in
-                    MainPageDestinationView(route: route)
+                    MainPageDestinationView(route: route, bots: bots, openChat: openChat)
                 }
         }
         .sheet(isPresented: $showSheetSettings) {
@@ -190,6 +211,7 @@ struct MainPage: View {
             }
         }
         .onChange(of: selectedChatFolderID) { _, folderID in
+            isArchiveRevealed = false
             if !isPrivateFolderID(folderID) {
                 privateChatAccess.lock()
             }
@@ -200,6 +222,7 @@ struct MainPage: View {
             let hadPrivateAccess = privateChatAccess.isUnlocked || privateChatAccess.isAuthenticating
             privateChatAccess.lock()
             if hadPrivateAccess {
+                isArchiveRevealed = false
                 selectedChatFolderID = ChatFolder.allFolderID
                 chatNavigationPath.removeAll()
                 showSheetSettings = false
@@ -234,6 +257,29 @@ struct MainPage: View {
 
     private func openPersonas() {
         chatNavigationPath.append(.personas)
+    }
+
+    private func openChat(_ botID: UUID) {
+        chatNavigationPath.append(.chat(botID: botID))
+    }
+
+    private func openArchive() {
+        guard canShowArchive else { return }
+        chatNavigationPath.append(.archive(archiveScope))
+    }
+
+    private func showArchiveRow() {
+        setArchiveRowRevealed(true)
+    }
+
+    private func hideArchiveRow() {
+        setArchiveRowRevealed(false)
+    }
+
+    private func setArchiveRowRevealed(_ isRevealed: Bool) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.26)) {
+            isArchiveRevealed = isRevealed
+        }
     }
 
     private var homePage: some View {
@@ -301,6 +347,21 @@ struct MainPage: View {
                 .listRowSeparator(.hidden)
             }
 
+            if isArchiveRevealed && canShowArchive {
+                let archivedBots = archiveScope.archivedBots(
+                    from: bots,
+                    folders: chatFolders,
+                    isPrivateAccessUnlocked: privateChatAccess.isUnlocked
+                )
+                let archiveNames = ChatListOrdering.byLastConversation(archivedBots, histories: chatHistories)
+                    .map(\.name)
+                ChatArchiveEntryRow(
+                    names: archiveNames,
+                    openArchive: openArchive,
+                    hideArchive: hideArchiveRow
+                )
+            }
+
             if bots.isEmpty {
                 Text("Tap the plus button to create a new character.")
                     .foregroundStyle(.secondary)
@@ -343,7 +404,19 @@ struct MainPage: View {
             }
         }
         .listStyle(.plain)
+        .modifier(ChatArchivePullGesture(
+            isEnabled: canShowArchive,
+            isRevealed: isArchiveRevealed,
+            onReveal: showArchiveRow,
+            onHide: hideArchiveRow
+        ))
+        .sensoryFeedback(.selection, trigger: isArchiveRevealed) { _, isRevealed in isRevealed }
         .animation(.snappy(duration: 0.28), value: selectedChatFolderID)
+        .alert("Could Not Archive Chat", isPresented: $showsArchiveError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The chat was not archived. Try again.")
+        }
         .alert("Are you sure you want to delete this bot?", isPresented: $showDeleteAlert, presenting: botToDelete) { bot in
             Button("Yes, delete", role: .destructive) {
                 deleteBot(bot)
@@ -377,7 +450,7 @@ struct MainPage: View {
 
     private func folderCount(_ folder: ChatFolder?) -> Int {
         PrivateChatVisibility.visibleBots(
-            from: bots,
+            from: activeBots,
             folders: chatFolders,
             foldersEnabled: true,
             selectedFolderID: folder?.id.uuidString ?? ChatFolder.allFolderID,
@@ -402,10 +475,11 @@ struct MainPage: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
-            chatNavigationPath.append(.chat(botID: bot.id))
+            openChat(bot.id)
         }
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             pinButton(for: bot)
+            archiveButton(for: bot)
         }
         .swipeActions(edge: .trailing) {
             if !chatFolders.isEmpty {
@@ -433,6 +507,7 @@ struct MainPage: View {
         }
         .contextMenu {
             pinButton(for: bot)
+            archiveButton(for: bot)
             if !chatFolders.isEmpty {
                 Button {
                     botForFolderAssignment = bot
@@ -440,6 +515,29 @@ struct MainPage: View {
                     Label("Chat Folders", systemImage: "folder")
                 }
             }
+        }
+    }
+
+    private func archiveButton(for bot: BotModel) -> some View {
+        Button("Archive", systemImage: "archivebox") {
+            archiveChat(bot)
+        }
+        .tint(.indigo)
+        .accessibilityIdentifier("chat.archive.action")
+    }
+
+    private func archiveChat(_ bot: BotModel) {
+        guard PrivateChatVisibility.canAccess(
+            botID: bot.id,
+            folders: chatFolders,
+            isUnlocked: privateChatAccess.isUnlocked
+        ) else { return }
+        bot.isArchived = true
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            showsArchiveError = true
         }
     }
 
@@ -553,27 +651,13 @@ struct MainPage: View {
     }
 }
 
-private struct ChatPreviewData {
+struct ChatPreviewData {
     let subtitle: String
     let dateText: String
 }
 
-private func latestChatPreview(for bot: BotModel, histories: [ChatHistory]) -> ChatPreviewData {
-    guard !histories.isEmpty else {
-        return ChatPreviewData(subtitle: "No messages yet", dateText: formattedMainPageDate(from: bot.date))
-    }
-
-    let latest: (message: ChatMessageEntity, date: Date, content: String)? = histories.compactMap { history in
-        history.messages
-            .filter { !$0.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            .map { message in
-                let messageDate = message.timestamp ?? history.date
-                return (message: message, date: messageDate, content: message.displayText)
-            }
-            .max(by: { $0.message.index < $1.message.index })
-    }
-    .max(by: { $0.date < $1.date })
-
+func latestChatPreview(for bot: BotModel, histories: [ChatHistory]) -> ChatPreviewData {
+    let latest = histories.lazy.compactMap(lastVisiblePreview).max { $0.date < $1.date }
     guard let latest else {
         return ChatPreviewData(subtitle: "No messages yet", dateText: formattedMainPageDate(from: bot.date))
     }
@@ -583,6 +667,26 @@ private func latestChatPreview(for bot: BotModel, histories: [ChatHistory]) -> C
     let full = prefix + content
     let dateText = formattedMainPageDate(latest.date)
     return ChatPreviewData(subtitle: full, dateText: dateText)
+}
+
+private typealias PreviewMessage = (message: ChatMessageEntity, date: Date, content: String)
+
+private func lastVisiblePreview(in history: ChatHistory) -> PreviewMessage? {
+    let messages = history.messages
+    guard let latest = messages.max(by: { $0.index < $1.index }) else { return nil }
+
+    func preview(_ message: ChatMessageEntity) -> PreviewMessage? {
+        let content = message.displayText
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return (message, message.timestamp ?? history.date, content)
+    }
+
+    if let candidate = preview(latest) { return candidate }
+    // Older stores can have blank trailing messages. A stable sort preserves ties by index.
+    for message in messages.sorted(by: { $0.index > $1.index }).dropFirst() {
+        if let candidate = preview(message) { return candidate }
+    }
+    return nil
 }
 
 private func normalizedMainPagePreviewText(from text: String) -> String {

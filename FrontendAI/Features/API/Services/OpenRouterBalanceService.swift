@@ -82,6 +82,10 @@ enum OpenRouterBalanceService {
             )
         }
 
+        return try decodeSnapshot(from: data)
+    }
+
+    static func decodeSnapshot(from data: Data) throws -> OpenRouterBalanceSnapshot {
         guard
             let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
             let payload = root["data"] as? [String: Any]
@@ -93,30 +97,28 @@ enum OpenRouterBalanceService {
         let totalUsage = parseNumber(payload["total_usage"])
         let computedBalance: Double?
         if let totalCredits, let totalUsage {
-            computedBalance = roundTo3(totalCredits - totalUsage)
+            computedBalance = NSDecimalNumber(decimal: totalCredits - totalUsage).doubleValue
         } else {
             computedBalance = nil
         }
 
         return OpenRouterBalanceSnapshot(
-            totalUsage: totalUsage.map(roundTo3),
-            totalCredits: totalCredits.map(roundTo3),
+            totalUsage: totalUsage.map { NSDecimalNumber(decimal: $0).doubleValue },
+            totalCredits: totalCredits.map { NSDecimalNumber(decimal: $0).doubleValue },
             balance: computedBalance
         )
     }
 
-    private static func roundTo3(_ value: Double) -> Double {
-        (value * 1000).rounded() / 1000
-    }
-
-    private static func parseNumber(_ value: Any?) -> Double? {
+    private static func parseNumber(_ value: Any?) -> Decimal? {
+        let text: String
         if let number = value as? NSNumber {
-            return number.doubleValue
+            text = number.stringValue
+        } else if let string = value as? String, Double(string)?.isFinite == true {
+            text = string
+        } else {
+            return nil
         }
-        if let string = value as? String {
-            return Double(string)
-        }
-        return nil
+        return Decimal(string: text, locale: Locale(identifier: "en_US_POSIX"))
     }
 
     private static func userFacingServerMessage(statusCode: Int, data: Data) -> String? {

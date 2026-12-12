@@ -1,17 +1,21 @@
 import SwiftUI
-import PhotosUI
+import SwiftData
 import UIKit
 
-private struct WallpaperEditorDraftImage: Identifiable {
-    let id = UUID()
-    let image: UIImage
-}
-
-private struct WallpaperEditorResult {
+struct WallpaperEditorResult {
     let image: UIImage
     let blurEnabled: Bool
     let blurRadius: Double
     let tintOpacity: Double
+}
+
+extension ChatAppearanceSnapshot {
+    mutating func setWallpaper(_ result: WallpaperEditorResult?, path: String) {
+        wallpaperPath = path
+        wallpaperBlurEnabled = result?.blurEnabled ?? ChatAppearanceDefaults.wallpaperBlurEnabled
+        wallpaperBlurRadius = result?.blurRadius ?? ChatAppearanceDefaults.wallpaperBlurRadius
+        wallpaperTintOpacity = result?.tintOpacity ?? ChatAppearanceDefaults.wallpaperTintOpacity
+    }
 }
 
 struct ChatAppearanceSettingsView: View {
@@ -19,20 +23,20 @@ struct ChatAppearanceSettingsView: View {
     let botName: String?
     let chatID: String?
 
+    @Environment(PrivateChatAccess.self) private var privateChatAccess: PrivateChatAccess?
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \BotModel.name) private var bots: [BotModel]
+    @Query private var folders: [ChatFolder]
+    @AppStorage(ChatAppearanceStorageKeys.appearanceRevision) private var revision = 0
+
     @State private var selectedScope: ChatAppearanceScopeKind
     @State private var appearance: ChatAppearanceSnapshot
-    @State private var selectedWallpaperItem: PhotosPickerItem?
-    @State private var pendingWallpaperImage: WallpaperEditorDraftImage?
-    @State private var wallpaperImage: UIImage?
-    @State private var isLoadingWallpaper = false
-    @State private var showResetConfirmation = false
-    @State private var showPresetSavedConfirmation = false
     @State private var presets: [ChatAppearancePreset] = []
-    @State private var presetName = ""
-    @State private var previewAvailableWidth: CGFloat = 280
-
-    private let previewUserMessage = "Can we tune this chat style so user bubbles stay readable while still looking clean across long replies and smaller screens?"
-    private let previewBotMessage = "Yes. Adjust color, opacity, transparency, and width together. This longer sample helps you clearly see how the maxWidth slider changes wrapping and alignment in real conversations."
+    @State private var lastLoadedRevision: Int?
+    @State private var selectedID: UUID?
+    @State private var assignedCharacters: [UUID: Set<UUID>] = [:]
+    @State private var showResetConfirmation = false
+    @State private var creatingTheme = false
 
     init(botID: UUID? = nil, botName: String? = nil, chatID: String? = nil) {
         self.botID = botID
@@ -51,376 +55,79 @@ struct ChatAppearanceSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                if availableScopes.count > 1 {
+        let visibleBots = bots.filter {
+            PrivateChatVisibility.canAccess(botID: $0.id, folders: folders, isUnlocked: privateChatAccess?.isUnlocked == true)
+        }
+        let characters = assignedCharacters.mapValues { ids in visibleBots.filter { ids.contains($0.id) } }
+        ChatAppearanceForm(
+            appearance: Binding(get: { appearance }, set: saveAppearance),
+            botName: botName,
+            showsChunkTime: true
+        ) {
+            if availableScopes.count > 1 {
+                Section {
                     Picker("Apply to", selection: $selectedScope) {
-                        ForEach(availableScopes) { scope in
-                            Text(scope.title).tag(scope)
-                        }
+                        ForEach(availableScopes) { scope in Text(scope.title).tag(scope) }
                     }
                     .pickerStyle(.segmented)
-                }
-
-                previewCard
-                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-            }
-
-            Section("Style") {
-                NavigationLink {
-                    BubbleAppearanceEditor(
-                        title: "Your Messages",
-                        sampleText: previewUserMessage,
-                        isUser: true,
-                        material: appearance.messageMaterial,
-                        color: userBubbleColorBinding,
-                        transparent: boolBinding(\.userBubbleTransparent),
-                        widthRatio: doubleBinding(\.userMessageBubbleWidthRatio),
-                        cornerRadius: doubleBinding(\.userMessageBubbleCornerRadius)
-                    )
-                } label: {
-                    BubbleAppearanceSummaryRow(
-                        title: "Your messages",
-                        subtitle: bubbleSummary(
-                            transparent: appearance.userBubbleTransparent,
-                            widthRatio: appearance.clampedUserMessageBubbleWidthRatio,
-                            cornerRadius: appearance.clampedUserMessageBubbleCornerRadius
-                        ),
-                        color: userBubbleColorBinding.wrappedValue,
-                        isTransparent: appearance.userBubbleTransparent
-                    )
-                }
-
-                NavigationLink {
-                    BubbleAppearanceEditor(
-                        title: "Bot Messages",
-                        sampleText: previewBotMessage,
-                        isUser: false,
-                        material: appearance.messageMaterial,
-                        color: botBubbleColorBinding,
-                        transparent: boolBinding(\.botBubbleTransparent),
-                        widthRatio: doubleBinding(\.botMessageBubbleWidthRatio),
-                        cornerRadius: doubleBinding(\.botMessageBubbleCornerRadius)
-                    )
-                } label: {
-                    BubbleAppearanceSummaryRow(
-                        title: "Bot messages",
-                        subtitle: bubbleSummary(
-                            transparent: appearance.botBubbleTransparent,
-                            widthRatio: appearance.clampedBotMessageBubbleWidthRatio,
-                            cornerRadius: appearance.clampedBotMessageBubbleCornerRadius
-                        ),
-                        color: botBubbleColorBinding.wrappedValue,
-                        isTransparent: appearance.botBubbleTransparent
-                    )
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
                 }
             }
-
+        } themeActions: {
             Section {
-                Picker("Messages", selection: materialBinding(\.messageMaterial)) {
-                    ForEach(ChatSurfaceMaterial.allCases) { material in
-                        Text(material.title).tag(material)
-                    }
-                }
-
-                Picker("Notifications", selection: materialBinding(\.notificationMaterial)) {
-                    ForEach(ChatSurfaceMaterial.allCases) { material in
-                        Text(material.title).tag(material)
-                    }
-                }
-            } header: {
-                Text("Materials")
-            } footer: {
-                Text("Message material applies when Transparent is turned off for a bubble.")
-            }
-
-            Section("Wallpaper") {
-                wallpaperSectionContent
-            }
-
-            Section("More") {
-                Button {
-                    saveCurrentStylePreset()
-                } label: {
-                    AppearanceNavigationSummaryRow(
-                        icon: "square.and.arrow.down",
-                        title: "Save Preset",
-                        subtitle: "Save current chat style",
-                        tint: .indigo
-                    )
-                }
+                ChatThemeCarousel(presets: presets, selectedID: selectedID, charactersByPreset: characters,
+                                  onSelect: applyPreset, onCreate: { creatingTheme = true })
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
 
                 NavigationLink {
-                    ChatAppearancePresetListView(
-                        presets: $presets,
-                        presetName: $presetName,
-                        onSave: savePreset,
-                        onApply: applyPreset,
-                        onDelete: { preset in
-                            presets = ChatAppearancePresetStore.delete(preset)
-                        }
+                    ChatThemesView(
+                        presets: $presets, selectedID: selectedID, charactersByPreset: characters,
+                        currentAppearance: appearance, onCreate: createPreset, onApply: applyPreset
                     )
                 } label: {
-                    AppearanceNavigationSummaryRow(
-                        icon: "paintpalette",
-                        title: "Presets",
-                        subtitle: presets.isEmpty ? "None saved" : "\(presets.count) saved",
-                        tint: .purple
-                    )
+                    LabeledContent {
+                        Text(presets.count, format: .number)
+                    } label: {
+                        Label("Chat Themes", systemImage: "swatchpalette")
+                    }
                 }
-
-                NavigationLink {
-                    ChatAppearanceAdvancedView(
-                        fadeInEnabled: boolBinding(\.messageTextFadeInEnabled)
-                    )
-                } label: {
-                    AppearanceNavigationSummaryRow(
-                        icon: "textformat",
-                        title: "Message Text",
-                        subtitle: appearance.messageTextFadeInEnabled ? "Fade-in enabled" : "Fade-in off",
-                        tint: .blue
-                    )
-                }
+                .accessibilityIdentifier("appearance.chatThemes")
             }
         }
         .navigationTitle("Chat Appearance")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Reset") {
-                    showResetConfirmation = true
-                }
+                Button("Reset") { showResetConfirmation = true }
             }
         }
         .alert(resetConfirmationTitle, isPresented: $showResetConfirmation) {
             Button("Reset", role: .destructive) {
-                resetAppearance()
+                ChatAppearanceStore.reset(scope: selectedScope, botID: botID, chatID: chatID)
+                reload()
             }
             Button("Cancel", role: .cancel) { }
         } message: {
             Text(resetConfirmationMessage)
         }
-        .alert("Preset Saved", isPresented: $showPresetSavedConfirmation) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text("Current chat style was saved to presets.")
-        }
-        .sheet(item: $pendingWallpaperImage) { draft in
-            WallpaperImageEditorView(
-                image: draft.image,
-                initialBlurEnabled: appearance.wallpaperBlurEnabled,
-                initialBlurRadius: appearance.wallpaperBlurRadius,
-                initialTintOpacity: appearance.wallpaperTintOpacity,
-                onCancel: {
-                    pendingWallpaperImage = nil
-                },
-                onApply: { result in
-                    pendingWallpaperImage = nil
-                    applyWallpaper(result)
-                }
-            )
+        .sheet(isPresented: $creatingTheme) {
+            ChatThemeEditorView(appearance: appearance, onSave: createPreset)
         }
         .onAppear {
             ChatAppearanceStore.migrateLegacyWallpaperIfNeeded()
-            presets = ChatAppearancePresetStore.load()
-            loadAppearanceForSelectedScope()
+            reload()
         }
-        .onChange(of: selectedScope) { _, _ in
-            loadAppearanceForSelectedScope()
+        .onChange(of: selectedScope) { reload() }
+        .onChange(of: revision) {
+            if lastLoadedRevision != revision { reload() }
         }
-        .onChange(of: selectedWallpaperItem) { _, newItem in
-            Task {
-                await loadWallpaper(from: newItem)
-            }
-        }
+        .onChange(of: bots.map(\.id)) { reload() }
     }
 
     private var availableScopes: [ChatAppearanceScopeKind] {
         ChatAppearanceStore.availableScopes(botID: botID, chatID: chatID)
-    }
-
-    private var previewCard: some View {
-        VStack(spacing: 12) {
-            ChatAppearancePreviewRow(
-                text: previewUserMessage,
-                isUser: true,
-                availableWidth: previewAvailableWidth,
-                botName: botName ?? "Bot"
-            )
-            ChatAppearancePreviewRow(
-                text: previewBotMessage,
-                isUser: false,
-                availableWidth: previewAvailableWidth,
-                botName: botName ?? "Bot"
-            )
-        }
-        .environment(\.chatAppearance, appearance)
-        .padding(12)
-        .frame(maxWidth: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            previewAvailableWidth = max(1, width - 24)
-        }
-        .background {
-            previewBackground
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    @ViewBuilder
-    private var previewBackground: some View {
-        GeometryReader { geo in
-            if let wallpaperImage {
-                Image(uiImage: wallpaperImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .blur(radius: appearance.wallpaperBlurEnabled ? CGFloat(appearance.clampedWallpaperBlurRadius) : 0)
-                    .clipped()
-                    .overlay(
-                        Color.black.opacity(appearance.clampedWallpaperTintOpacity)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                    )
-            } else {
-                Color(.systemBackground)
-                    .frame(width: geo.size.width, height: geo.size.height)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var wallpaperSectionContent: some View {
-        if isLoadingWallpaper {
-            HStack(spacing: 12) {
-                ProgressView()
-                Text("Loading photo")
-                    .foregroundStyle(.secondary)
-            }
-        }
-
-        if let wallpaperImage {
-            WallpaperAppearanceSummaryRow(
-                image: wallpaperImage,
-                blurEnabled: appearance.wallpaperBlurEnabled,
-                blurRadius: appearance.clampedWallpaperBlurRadius,
-                tintOpacity: appearance.clampedWallpaperTintOpacity
-            )
-            GlassEffectContainer {
-                HStack() {
-                    Button {
-                        pendingWallpaperImage = WallpaperEditorDraftImage(image: wallpaperImage)
-                    } label: {
-                        Label("Edit", systemImage: "slider.horizontal.3")
-                            .font(.system(size:13))
-                    }
-                    
-                    PhotosPicker(selection: $selectedWallpaperItem, matching: .images, photoLibrary: .shared()) {
-                        Label("Change", systemImage: "photo")
-                            .font(.system(size:13))
-                    }
-                    
-                    Button(role: .destructive) {
-                        removeWallpaper()
-                    } label: {
-                        Label("Remove", systemImage: "trash")
-                            .font(.system(size:13))
-                    }
-                }
-            }
-            .buttonStyle(.glass)
-        } else {
-            PhotosPicker(selection: $selectedWallpaperItem, matching: .images, photoLibrary: .shared()) {
-                AppearanceNavigationSummaryRow(
-                    icon: "photo.on.rectangle",
-                    title: "Choose Wallpaper",
-                    subtitle: "Optional chat background",
-                    tint: .green
-                )
-            }
-        }
-    }
-
-    private func bubbleSummary(transparent: Bool, widthRatio: Double, cornerRadius: Double) -> String {
-        let widthTitle = "\(Int(widthRatio * 100))% width"
-        let radiusTitle = "\(Int(cornerRadius)) pt radius"
-        let summary = "\(widthTitle), \(radiusTitle)"
-        return transparent ? "Transparent, \(summary)" : summary
-    }
-
-    private var userBubbleColorBinding: Binding<Color> {
-        Binding(
-            get: {
-                ChatAppearanceColor.makeColor(
-                    red: appearance.userBubbleRed,
-                    green: appearance.userBubbleGreen,
-                    blue: appearance.userBubbleBlue,
-                    opacity: appearance.userBubbleOpacity
-                )
-            },
-            set: { newColor in
-                let rgba = ChatAppearanceColor.rgbaComponents(for: newColor)
-                saveAppearance { snapshot in
-                    snapshot.userBubbleRed = rgba.red
-                    snapshot.userBubbleGreen = rgba.green
-                    snapshot.userBubbleBlue = rgba.blue
-                    snapshot.userBubbleOpacity = rgba.alpha
-                }
-            }
-        )
-    }
-
-    private var botBubbleColorBinding: Binding<Color> {
-        Binding(
-            get: {
-                ChatAppearanceColor.makeColor(
-                    red: appearance.botBubbleRed,
-                    green: appearance.botBubbleGreen,
-                    blue: appearance.botBubbleBlue,
-                    opacity: appearance.botBubbleOpacity
-                )
-            },
-            set: { newColor in
-                let rgba = ChatAppearanceColor.rgbaComponents(for: newColor)
-                saveAppearance { snapshot in
-                    snapshot.botBubbleRed = rgba.red
-                    snapshot.botBubbleGreen = rgba.green
-                    snapshot.botBubbleBlue = rgba.blue
-                    snapshot.botBubbleOpacity = rgba.alpha
-                }
-            }
-        )
-    }
-
-    private func materialBinding(_ keyPath: WritableKeyPath<ChatAppearanceSnapshot, ChatSurfaceMaterial>) -> Binding<ChatSurfaceMaterial> {
-        Binding(
-            get: { appearance[keyPath: keyPath] },
-            set: { newValue in
-                saveAppearance { snapshot in
-                    snapshot[keyPath: keyPath] = newValue
-                }
-            }
-        )
-    }
-
-    private func boolBinding(_ keyPath: WritableKeyPath<ChatAppearanceSnapshot, Bool>) -> Binding<Bool> {
-        Binding(
-            get: { appearance[keyPath: keyPath] },
-            set: { newValue in
-                saveAppearance { snapshot in
-                    snapshot[keyPath: keyPath] = newValue
-                }
-            }
-        )
-    }
-
-    private func doubleBinding(_ keyPath: WritableKeyPath<ChatAppearanceSnapshot, Double>) -> Binding<Double> {
-        Binding(
-            get: { appearance[keyPath: keyPath] },
-            set: { newValue in
-                saveAppearance { snapshot in
-                    snapshot[keyPath: keyPath] = newValue
-                }
-            }
-        )
     }
 
     private var resetConfirmationTitle: String {
@@ -439,210 +146,234 @@ struct ChatAppearanceSettingsView: View {
         }
     }
 
-    private func loadAppearanceForSelectedScope() {
-        appearance = ChatAppearanceStore.snapshot(
-            for: selectedScope,
-            botID: botID,
-            chatID: chatID
-        )
-        refreshWallpaperImage()
-    }
-
-    private func saveAppearance(_ mutation: (inout ChatAppearanceSnapshot) -> Void) {
-        var next = appearance
-        mutation(&next)
-        next.userMessageBubbleWidthRatio = min(max(next.userMessageBubbleWidthRatio, 0.45), 1.0)
-        next.botMessageBubbleWidthRatio = min(max(next.botMessageBubbleWidthRatio, 0.45), 1.0)
-        next.userMessageBubbleCornerRadius = next.clampedUserMessageBubbleCornerRadius
-        next.botMessageBubbleCornerRadius = next.clampedBotMessageBubbleCornerRadius
-        next.wallpaperBlurRadius = next.clampedWallpaperBlurRadius
-        next.wallpaperTintOpacity = next.clampedWallpaperTintOpacity
-        saveAppearance(next)
+    private func reload() {
+        lastLoadedRevision = revision
+        presets = ChatAppearancePresetStore.load()
+        appearance = ChatAppearanceStore.snapshot(for: selectedScope, botID: botID, chatID: chatID)
+        selectedID = ChatAppearancePresetStore.selectedPresetID(for: selectedScope, botID: botID, chatID: chatID)
+        assignedCharacters = ChatAppearancePresetStore.characterIDsByPreset(for: bots.map(\.id), context: modelContext, currentChatID: chatID)
     }
 
     private func saveAppearance(_ next: ChatAppearanceSnapshot) {
+        guard next != appearance else { return }
+        let wasUsingTheme = selectedID != nil
         appearance = next
-        ChatAppearanceStore.save(
-            next,
-            to: selectedScope,
-            botID: botID,
-            chatID: chatID
-        )
-        refreshWallpaperImage()
-    }
-
-    private func resetAppearance() {
-        ChatAppearanceStore.reset(
-            scope: selectedScope,
-            botID: botID,
-            chatID: chatID
-        )
-        loadAppearanceForSelectedScope()
-    }
-
-    private func removeWallpaper() {
-        if selectedScope == .global, !appearance.wallpaperPath.isEmpty {
-            ChatWallpaperStore.removeWallpaper(at: appearance.wallpaperPath)
+        selectedID = nil
+        ChatAppearanceStore.save(next, to: selectedScope, botID: botID, chatID: chatID)
+        if wasUsingTheme {
+            assignedCharacters = ChatAppearancePresetStore.characterIDsByPreset(for: bots.map(\.id), context: modelContext, currentChatID: chatID)
         }
-
-        saveAppearance { snapshot in
-            snapshot.wallpaperPath = ""
-            snapshot.wallpaperBlurEnabled = ChatAppearanceDefaults.wallpaperBlurEnabled
-            snapshot.wallpaperBlurRadius = ChatAppearanceDefaults.wallpaperBlurRadius
-            snapshot.wallpaperTintOpacity = ChatAppearanceDefaults.wallpaperTintOpacity
-        }
-        ChatWallpaperStore.clearLegacyBase64Storage()
+        // Slider changes already updated the live style. The library only needs a refresh for external edits.
+        lastLoadedRevision = revision
     }
 
-    private func refreshWallpaperImage() {
-        wallpaperImage = ChatWallpaperStore.loadImage(from: appearance.wallpaperPath)
-    }
-
-    private func loadWallpaper(from item: PhotosPickerItem?) async {
-        guard let item else { return }
-
-        await MainActor.run {
-            isLoadingWallpaper = true
-        }
-
-        let loadedImage: UIImage?
-        if let data = try? await item.loadTransferable(type: Data.self) {
-            loadedImage = await Task.detached(priority: .userInitiated) {
-                UIImage(data: data)?.normalizedForWallpaperEditing()
-            }.value
-        } else {
-            loadedImage = nil
-        }
-
-        await MainActor.run {
-            isLoadingWallpaper = false
-            selectedWallpaperItem = nil
-            if let loadedImage {
-                pendingWallpaperImage = WallpaperEditorDraftImage(image: loadedImage)
-            }
-        }
-    }
-
-    private func applyWallpaper(_ result: WallpaperEditorResult) {
-        wallpaperImage = result.image
-
-        Task {
-            let savedPath = await Task.detached(priority: .userInitiated) {
-                ChatWallpaperStore.saveImage(result.image)
-            }.value
-
-            await MainActor.run {
-                guard let savedPath else { return }
-                saveAppearance { snapshot in
-                    snapshot.wallpaperPath = savedPath
-                    snapshot.wallpaperBlurEnabled = result.blurEnabled
-                    snapshot.wallpaperBlurRadius = result.blurRadius
-                    snapshot.wallpaperTintOpacity = result.tintOpacity
-                }
-                wallpaperImage = result.image
-            }
-        }
-    }
-
-    private func savePreset() {
-        presets = ChatAppearancePresetStore.savePreset(named: presetName, appearance: appearance)
-        presetName = ""
-    }
-
-    private func saveCurrentStylePreset() {
-        presets = ChatAppearancePresetStore.savePreset(named: "", appearance: appearance)
-        showPresetSavedConfirmation = true
+    private func createPreset(_ name: String, _ snapshot: ChatAppearanceSnapshot) {
+        presets = ChatAppearancePresetStore.savePreset(named: name, appearance: snapshot)
+        if let saved = presets.first { applyPreset(saved) }
     }
 
     private func applyPreset(_ preset: ChatAppearancePreset) {
-        var next = preset.appearance
-        if let copiedWallpaperPath = ChatWallpaperStore.copyWallpaper(from: preset.appearance.wallpaperPath) {
-            next.wallpaperPath = copiedWallpaperPath
+        ChatAppearancePresetStore.apply(preset, to: selectedScope, botID: botID, chatID: chatID)
+        reload()
+    }
+}
+
+struct ChatAppearanceForm<Header: View, ThemeActions: View>: View {
+    @Binding var appearance: ChatAppearanceSnapshot
+    var botName: String?
+    var wallpaperOverride: UIImage?
+    var showsChunkTime = false
+    var onSetWallpaper: ((WallpaperEditorResult?) -> Void)?
+    @ViewBuilder var header: Header
+    @ViewBuilder var themeActions: ThemeActions
+
+    @State private var loadedWallpaper: (path: String, image: UIImage?)?
+
+    private var wallpaperImage: UIImage? {
+        wallpaperOverride ?? (loadedWallpaper?.path == appearance.wallpaperPath ? loadedWallpaper?.image : nil)
+    }
+
+    var body: some View {
+        Form {
+            header
+            Section {
+                ChatAppearancePreview(appearance: appearance, wallpaperImage: wallpaperImage, botName: botName)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            .listSectionSpacing(6)
+
+            themeActions
+
+            Section("Style") {
+                NavigationLink {
+                    BubbleAppearanceEditor(
+                        title: "Your Messages",
+                        sampleText: ChatAppearancePreview.userMessage,
+                        isUser: true,
+                        material: appearance.messageMaterial,
+                        color: userBubbleColorBinding,
+                        transparent: $appearance.userBubbleTransparent,
+                        widthRatio: $appearance.userMessageBubbleWidthRatio,
+                        fullWidth: $appearance.userMessageFullWidth,
+                        cornerRadius: $appearance.userMessageBubbleCornerRadius
+                    )
+                } label: {
+                    BubbleAppearanceSummaryRow(
+                        title: "Your messages",
+                        widthRatio: appearance.clampedUserMessageBubbleWidthRatio,
+                        cornerRadius: appearance.clampedUserMessageBubbleCornerRadius,
+                        fullWidth: appearance.usesFullWidthLayout(isUser: true),
+                        color: userBubbleColorBinding.wrappedValue,
+                        isTransparent: appearance.userBubbleTransparent
+                    )
+                }
+
+                NavigationLink {
+                    BubbleAppearanceEditor(
+                        title: "Bot Messages",
+                        sampleText: ChatAppearancePreview.botMessage,
+                        isUser: false,
+                        material: appearance.messageMaterial,
+                        color: botBubbleColorBinding,
+                        transparent: $appearance.botBubbleTransparent,
+                        widthRatio: $appearance.botMessageBubbleWidthRatio,
+                        fullWidth: $appearance.botMessageFullWidth,
+                        cornerRadius: $appearance.botMessageBubbleCornerRadius
+                    )
+                } label: {
+                    BubbleAppearanceSummaryRow(
+                        title: "Bot messages",
+                        widthRatio: appearance.clampedBotMessageBubbleWidthRatio,
+                        cornerRadius: appearance.clampedBotMessageBubbleCornerRadius,
+                        fullWidth: appearance.usesFullWidthLayout(isUser: false),
+                        color: botBubbleColorBinding.wrappedValue,
+                        isTransparent: appearance.botBubbleTransparent
+                    )
+                }
+            }
+
+            Section {
+                Picker("Messages", selection: $appearance.messageMaterial) {
+                    ForEach(ChatSurfaceMaterial.allCases) { material in
+                        Text(material.title).tag(material)
+                    }
+                }
+
+                Picker("Notifications", selection: $appearance.notificationMaterial) {
+                    ForEach(ChatSurfaceMaterial.allCases) { material in
+                        Text(material.title).tag(material)
+                    }
+                }
+            } header: {
+                Text("Materials")
+            } footer: {
+                Text("Message material applies when Transparent is turned off for a bubble.")
+            }
+
+            if let onSetWallpaper {
+                ThemeWallpaperSection(
+                    image: wallpaperImage,
+                    appearance: appearance,
+                    isLoading: !appearance.wallpaperPath.isEmpty && loadedWallpaper?.path != appearance.wallpaperPath,
+                    onChange: onSetWallpaper
+                )
+            }
+
+            Section("Streaming") {
+                Toggle("Fade In Streaming Text", isOn: $appearance.messageTextFadeInEnabled)
+                if showsChunkTime {
+                    ChatChunkTimeRow(appearance: appearance)
+                }
+            }
         }
-        saveAppearance(next)
+        .task(id: appearance.wallpaperPath) {
+            let path = appearance.wallpaperPath
+            let image = await ChatWallpaperStore.loadImageForDisplay(from: path)
+            if !Task.isCancelled { loadedWallpaper = (path, image) }
+        }
+    }
+
+    private var userBubbleColorBinding: Binding<Color> {
+        Binding(
+            get: {
+                ChatAppearanceColor.makeColor(
+                    red: appearance.userBubbleRed,
+                    green: appearance.userBubbleGreen,
+                    blue: appearance.userBubbleBlue,
+                    opacity: appearance.userBubbleOpacity
+                )
+            },
+            set: { newColor in
+                let rgba = ChatAppearanceColor.rgbaComponents(for: newColor)
+                var snapshot = appearance
+                snapshot.userBubbleRed = rgba.red
+                snapshot.userBubbleGreen = rgba.green
+                snapshot.userBubbleBlue = rgba.blue
+                snapshot.userBubbleOpacity = rgba.alpha
+                appearance = snapshot
+            }
+        )
+    }
+
+    private var botBubbleColorBinding: Binding<Color> {
+        Binding(
+            get: {
+                ChatAppearanceColor.makeColor(
+                    red: appearance.botBubbleRed,
+                    green: appearance.botBubbleGreen,
+                    blue: appearance.botBubbleBlue,
+                    opacity: appearance.botBubbleOpacity
+                )
+            },
+            set: { newColor in
+                let rgba = ChatAppearanceColor.rgbaComponents(for: newColor)
+                var snapshot = appearance
+                snapshot.botBubbleRed = rgba.red
+                snapshot.botBubbleGreen = rgba.green
+                snapshot.botBubbleBlue = rgba.blue
+                snapshot.botBubbleOpacity = rgba.alpha
+                appearance = snapshot
+            }
+        )
     }
 }
 
 private struct BubbleAppearanceSummaryRow: View {
     let title: String
-    let subtitle: String
+    let widthRatio: Double
+    let cornerRadius: Double
+    let fullWidth: Bool
     let color: Color
     let isTransparent: Bool
+
+    private var subtitle: String {
+        if fullWidth { return "Full-Width Text" }
+        let summary = "\(Int((widthRatio * 100).rounded()))% width, \(Int(cornerRadius)) pt radius"
+        return isTransparent ? "Transparent, \(summary)" : summary
+    }
 
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
-                Circle()
-                    .fill(isTransparent ? Color.clear : color)
-                Circle()
-                    .stroke(Color.primary.opacity(isTransparent ? 0.2 : 0.08), lineWidth: 1)
-                if isTransparent {
-                    Image(systemName: "circle.slash")
-                        .font(.caption.weight(.semibold))
+                if fullWidth {
+                    Image(systemName: "text.alignleft")
                         .foregroundStyle(.secondary)
+                } else {
+                    Circle()
+                        .fill(isTransparent ? Color.clear : color)
+                    Circle()
+                        .stroke(Color.primary.opacity(isTransparent ? 0.2 : 0.08), lineWidth: 1)
+                    if isTransparent {
+                        Image(systemName: "circle.slash")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .frame(width: 32, height: 32)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-private struct WallpaperAppearanceSummaryRow: View {
-    let image: UIImage
-    let blurEnabled: Bool
-    let blurRadius: Double
-    let tintOpacity: Double
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 46, height: 58)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                )
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Current Wallpaper")
-                Text(summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var summary: String {
-        let darken = "\(Int(tintOpacity * 100))% darken"
-        if blurEnabled {
-            return "Blur \(Int(blurRadius)), \(darken)"
-        }
-        return darken
-    }
-}
-
-private struct AppearanceNavigationSummaryRow: View {
-    let icon: String
-    let title: String
-    let subtitle: String
-    let tint: Color
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(tint)
-                .frame(width: 32, height: 32)
-                .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -662,10 +393,12 @@ private struct BubbleAppearanceEditor: View {
     @Binding var color: Color
     @Binding var transparent: Bool
     @Binding var widthRatio: Double
+    @Binding var fullWidth: Bool
     @Binding var cornerRadius: Double
     @State private var previewAvailableWidth: CGFloat = 280
 
     var body: some View {
+        let appearance = previewAppearance
         Form {
             Section("Preview") {
                 ChatAppearancePreviewRow(
@@ -673,7 +406,7 @@ private struct BubbleAppearanceEditor: View {
                     isUser: isUser,
                     availableWidth: previewAvailableWidth
                 )
-                .environment(\.chatAppearance, previewAppearance)
+                .environment(\.chatAppearance, appearance)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
@@ -682,38 +415,46 @@ private struct BubbleAppearanceEditor: View {
             }
 
             Section("Bubble") {
-                Toggle("Transparent", isOn: $transparent)
-
-                if !transparent {
-                    ColorPicker("Color", selection: $color, supportsOpacity: true)
-                }
-
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Width")
                         Spacer()
-                        Text("\(Int(widthRatio * 100))%")
+                        Text(widthRatio, format: .percent.precision(.fractionLength(0)))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                     }
 
                     Slider(value: $widthRatio, in: 0.45...1.0, step: 0.01)
+                        .accessibilityLabel("Width")
+                        .accessibilityValue(Text(widthRatio, format: .percent.precision(.fractionLength(0))))
                 }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Corner Radius")
-                        Spacer()
-                        Text("\(Int(cornerRadius)) pt")
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                if widthRatio >= 1 {
+                    Toggle("Full-Width Text", isOn: $fullWidth)
+                }
+
+                if !appearance.usesFullWidthLayout(isUser: isUser) {
+                    Toggle("Transparent", isOn: $transparent)
+
+                    if !transparent {
+                        ColorPicker("Color", selection: $color, supportsOpacity: true)
                     }
 
-                    Slider(
-                        value: $cornerRadius,
-                        in: ChatAppearanceDefaults.minMessageBubbleCornerRadius...ChatAppearanceDefaults.maxMessageBubbleCornerRadius,
-                        step: 1
-                    )
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Corner Radius")
+                            Spacer()
+                            Text("\(Int(cornerRadius)) pt")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+
+                        Slider(
+                            value: $cornerRadius,
+                            in: ChatAppearanceDefaults.minMessageBubbleCornerRadius...ChatAppearanceDefaults.maxMessageBubbleCornerRadius,
+                            step: 1
+                        )
+                    }
                 }
             }
         }
@@ -732,6 +473,7 @@ private struct BubbleAppearanceEditor: View {
             snapshot.userBubbleOpacity = rgba.alpha
             snapshot.userBubbleTransparent = transparent
             snapshot.userMessageBubbleWidthRatio = widthRatio
+            snapshot.userMessageFullWidth = fullWidth
             snapshot.userMessageBubbleCornerRadius = cornerRadius
         } else {
             snapshot.botBubbleRed = rgba.red
@@ -740,101 +482,20 @@ private struct BubbleAppearanceEditor: View {
             snapshot.botBubbleOpacity = rgba.alpha
             snapshot.botBubbleTransparent = transparent
             snapshot.botMessageBubbleWidthRatio = widthRatio
+            snapshot.botMessageFullWidth = fullWidth
             snapshot.botMessageBubbleCornerRadius = cornerRadius
         }
         return snapshot
     }
 }
 
-private struct ChatAppearancePresetListView: View {
-    @Binding var presets: [ChatAppearancePreset]
-    @Binding var presetName: String
-    let onSave: () -> Void
-    let onApply: (ChatAppearancePreset) -> Void
-    let onDelete: (ChatAppearancePreset) -> Void
-
-    var body: some View {
-        Form {
-            Section("Save Current Style") {
-                HStack {
-                    TextField("Preset name", text: $presetName)
-                        .textInputAutocapitalization(.words)
-
-                    Button {
-                        onSave()
-                    } label: {
-                        Image(systemName: "square.and.arrow.down")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(presetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("Save preset")
-                }
-            }
-
-            Section("Saved Presets") {
-                if presets.isEmpty {
-                    Text("No saved presets")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(presets) { preset in
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(preset.name)
-                                    .font(.subheadline.weight(.semibold))
-                                Text(preset.createdAt.formatted(date: .abbreviated, time: .shortened))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Spacer()
-
-                            Button {
-                                onApply(preset)
-                            } label: {
-                                Image(systemName: "checkmark.circle")
-                            }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Apply preset")
-                        }
-                        .swipeActions {
-                            Button(role: .destructive) {
-                                onDelete(preset)
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle("Presets")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct ChatAppearanceAdvancedView: View {
-    @Binding var fadeInEnabled: Bool
-
-    var body: some View {
-        Form {
-            Section("Message Text") {
-                Toggle("Fade In Streaming Text", isOn: $fadeInEnabled)
-                Text("New text fades in smoothly as it arrives, with Markdown formatting already applied.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .navigationTitle("Message Text")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private struct WallpaperImageEditorView: View {
-    let onCancel: () -> Void
+struct WallpaperImageEditorView: View {
+    let onRemove: (() -> Void)?
     let onApply: (WallpaperEditorResult) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var choosingPhoto = false
     @State private var workingImage: UIImage
     @State private var rotationQuarterTurns: Int = 0
     @State private var isMirrored: Bool = false
@@ -852,55 +513,63 @@ private struct WallpaperImageEditorView: View {
         initialBlurEnabled: Bool,
         initialBlurRadius: Double,
         initialTintOpacity: Double,
-        onCancel: @escaping () -> Void,
+        onRemove: (() -> Void)?,
         onApply: @escaping (WallpaperEditorResult) -> Void
     ) {
         _workingImage = State(initialValue: image.normalizedForWallpaperEditing())
         _blurEnabled = State(initialValue: initialBlurEnabled)
         _blurRadius = State(initialValue: initialBlurRadius)
         _tintOpacity = State(initialValue: ChatAppearanceDefaults.clampedWallpaperTintOpacity(initialTintOpacity))
-        self.onCancel = onCancel
+        self.onRemove = onRemove
         self.onApply = onApply
     }
 
     var body: some View {
-        NavigationStack {
-            GeometryReader { proxy in
-                let resolvedCanvasSize = editorCanvasSize(in: proxy.size)
+        GeometryReader { proxy in
+            let resolvedCanvasSize = editorCanvasSize(in: proxy.size)
 
-                VStack(spacing: 18) {
-                    Spacer(minLength: 8)
-                    editorCanvas(size: resolvedCanvasSize)
-                    blurControls
-                    transformControls
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 18) {
+                Spacer(minLength: 8)
+                editorCanvas(size: resolvedCanvasSize)
+                blurControls
+                transformControls
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 20)
-            .background(editorBackground.ignoresSafeArea())
-            .navigationTitle("Edit Wallpaper")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Cancel", action: onCancel)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Use Wallpaper") {
-                        onApply(
-                            WallpaperEditorResult(
-                                image: renderWallpaper(),
-                                blurEnabled: blurEnabled,
-                                blurRadius: ChatAppearanceDefaults.clampedWallpaperBlurRadius(blurRadius),
-                                tintOpacity: ChatAppearanceDefaults.clampedWallpaperTintOpacity(tintOpacity)
-                            )
-                        )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 20)
+        .background(editorBackground.ignoresSafeArea())
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("Wallpaper Options", systemImage: "ellipsis") {
+                    Button("Choose Another Photo", systemImage: "photo.on.rectangle") {
+                        choosingPhoto = true
                     }
-                    .fontWeight(.semibold)
+                    if let onRemove {
+                        Button("Remove Wallpaper", systemImage: "trash", role: .destructive, action: onRemove)
+                    }
                 }
+                .accessibilityIdentifier("wallpaperEditor.options")
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Use Wallpaper", systemImage: "checkmark") {
+                    onApply(
+                        WallpaperEditorResult(
+                            image: renderWallpaper(),
+                            blurEnabled: blurEnabled,
+                            blurRadius: ChatAppearanceDefaults.clampedWallpaperBlurRadius(blurRadius),
+                            tintOpacity: ChatAppearanceDefaults.clampedWallpaperTintOpacity(tintOpacity)
+                        )
+                    )
+                }
+                .fontWeight(.semibold)
             }
         }
+        .modifier(WallpaperPhotoPicker(isPresented: $choosingPhoto) { image in
+            workingImage = image
+            resetFraming()
+        })
     }
 
     private func editorCanvas(size: CGSize) -> some View {
@@ -933,6 +602,9 @@ private struct WallpaperImageEditorView: View {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .stroke(canvasBorder, lineWidth: 1)
             )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Wallpaper preview")
+            .accessibilityIdentifier("wallpaperEditor.canvas")
             .contentShape(Rectangle())
             .gesture(dragGesture(canvasSize: size))
             .simultaneousGesture(magnificationGesture(canvasSize: size))
@@ -1161,13 +833,17 @@ private struct WallpaperImageEditorView: View {
         offset = committedOffset
     }
 
-    private func resetTransform() {
+    private func resetFraming() {
         rotationQuarterTurns = 0
         isMirrored = false
         zoomScale = 1
         committedZoomScale = 1
         offset = .zero
         committedOffset = .zero
+    }
+
+    private func resetTransform() {
+        resetFraming()
         blurEnabled = false
         blurRadius = ChatAppearanceDefaults.wallpaperBlurRadius
         tintOpacity = ChatAppearanceDefaults.wallpaperTintOpacity
@@ -1181,7 +857,7 @@ private struct WallpaperImageEditorView: View {
     }
 }
 
-private extension UIImage {
+extension UIImage {
     func normalizedForWallpaperEditing() -> UIImage {
         guard imageOrientation != .up else { return self }
         let format = UIGraphicsImageRendererFormat.default()
@@ -1196,4 +872,5 @@ private extension UIImage {
     NavigationStack {
         ChatAppearanceSettingsView()
     }
+    .modelContainer(for: [BotModel.self, ChatFolder.self], inMemory: true)
 }

@@ -9,8 +9,12 @@ struct ChatNotification: Identifiable, Equatable {
     let id = UUID()
     let kind: Kind
     let title: String
-    let message: String
+    let message: String?
     let symbolName: String
+
+    static var copied: Self {
+        Self(kind: .success, title: "Copied to clipboard", message: nil, symbolName: "checkmark")
+    }
 
     static var newChat: Self {
         Self(kind: .success, title: "New chat started", message: "You’re now in a new chat.", symbolName: "square.and.pencil")

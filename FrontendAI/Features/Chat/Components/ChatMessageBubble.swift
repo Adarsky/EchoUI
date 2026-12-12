@@ -2,11 +2,15 @@ import SwiftUI
 
 /// The real row and the temporary send overlay use exactly the same text layout.
 struct ChatMessageBubble: View {
+    static let contentInset: CGFloat = 12
+
     @ObservedObject var message: ChatMessageModel
     var showsBackground = true
     @Environment(\.chatAppearance) private var appearance
 
     var body: some View {
+        let fullWidth = appearance.usesFullWidthLayout(isUser: message.isUser)
+        let textColor: Color = message.isUser && !fullWidth && !isTransparent ? .white : .primary
         ChatMarkdownView(
             blocks: message.markdownBlocks,
             fadesStreamingText: message.isStreaming && appearance.messageTextFadeInEnabled,
@@ -14,9 +18,10 @@ struct ChatMessageBubble: View {
         )
         .environment(\.chatRevealedSpoilers, message.revealedSpoilers)
         .environment(\.chatRevealSpoiler, message.revealSpoiler)
-        .padding(12)
+        .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
+        .padding(fullWidth ? .vertical : .all, Self.contentInset)
         .background {
-            if showsBackground {
+            if showsBackground && !fullWidth {
                 shape.fill(fillColor)
                 if !isTransparent {
                     ChatMaterialBackground(material: appearance.messageMaterial, shape: shape)
@@ -28,10 +33,6 @@ struct ChatMessageBubble: View {
 
     private var isTransparent: Bool {
         message.isUser ? appearance.userBubbleTransparent : appearance.botBubbleTransparent
-    }
-
-    private var textColor: Color {
-        message.isUser && !isTransparent ? .white : .primary
     }
 
     private var fillColor: Color {

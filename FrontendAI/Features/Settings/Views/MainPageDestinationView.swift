@@ -1,17 +1,19 @@
-import SwiftData
 import SwiftUI
 
 struct MainPageDestinationView: View {
     let route: MainPageRoute
 
-    @Query private var bots: [BotModel]
+    let bots: [BotModel]
+    let openChat: (UUID) -> Void
 
     var body: some View {
         Group {
             switch route {
+            case let .archive(scope):
+                ChatArchiveView(scope: scope, openChat: openChat)
             case let .chat(botID):
                 if let bot = bot(withID: botID) {
-                    ChatView(bot: bot.asBot())
+                    ChatView(bot: bot)
                 } else {
                     missingCharacterView
                 }

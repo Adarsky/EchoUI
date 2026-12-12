@@ -15,6 +15,14 @@ struct MarkdownUITestHost: View {
         let content: String
         if ProcessInfo.processInfo.arguments.contains("--markdown-spoilers-ui-testing") {
             content = "The first clue is <spoiler>the blue lantern"
+        } else if ProcessInfo.processInfo.arguments.contains("--markdown-lists-ui-testing") {
+            content = """
+            Their path led through a valley where apple trees grew beside the river and green moss covered the stones.
+
+            - **The Sunken Orchard**, where apple trees grew upside down and the echoes of laughter had turned to moss.
+
+            3. **The Bridge of Unkept Oaths**, a stone arch that crumbled behind them with every step.
+            """
         } else if testsLinks {
             content = "# Links\n\nVisit [first site](https://example.com/first?one=1&two=2) or [second site](https://example.org/second).\n\n**Bold**, *italic*, and `code` beside [another link](https://example.net)."
         } else {

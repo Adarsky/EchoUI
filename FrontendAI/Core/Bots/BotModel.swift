@@ -14,6 +14,7 @@ class BotModel {
     var iconColorName: String
     var isPinned: Bool
     var pinnedSortIndex: Int = 0
+    var isArchived: Bool = false
     var avatarData: Data?
     var greeting: String
     var modelOverride: String? = nil

@@ -63,6 +63,18 @@ struct ChatHistoryWriterTests {
     }
 
     @Test
+    func deletingAnUnsavedGreetingCanPersistAnEmptyNewChat() throws {
+        let (container, bot) = try makeContainer()
+        let history = try #require(try ChatHistoryWriter.save(
+            messages: [], history: nil, bot: bot, personaID: nil, hasPersonaOverride: false,
+            context: container.mainContext, createEmptyHistory: true
+        ))
+        let reopened = try #require(try ModelContext(container).fetch(FetchDescriptor<ChatHistory>()).first)
+        #expect(reopened.historyID == history.historyID)
+        #expect(reopened.messages.isEmpty)
+    }
+
+    @Test
     func failedSubmissionSaveDoesNotLeaveAPhantomMessage() throws {
         let (container, bot) = try makeContainer()
         let context = container.mainContext

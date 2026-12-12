@@ -9,7 +9,15 @@ struct ChatMessageSendEffect: ViewModifier {
         content
             .background {
                 if coordinator?.needsGeometry(for: message) == true {
-                    ChatSendGeometryReader { geometry in coordinator?.measure(message, at: geometry) }
+                    // A scroll can move this row inside its window without laying out its UIKit subviews.
+                    Color.clear
+                        .onGeometryChange(for: CGRect.self) { geometry in
+                            geometry.frame(in: .named(ChatSendHistoryEffect.viewportSpace))
+                        } action: { frame in
+                            guard let coordinator, let viewport = coordinator.viewport else { return }
+                            let windowFrame = frame.offsetBy(dx: viewport.frame.minX, dy: viewport.frame.minY)
+                            coordinator.measure(message, at: ChatSendGeometry(frame: windowFrame, windowID: viewport.windowID))
+                        }
                 }
             }
             .opacity(coordinator?.hides(message) == true ? 0 : 1)

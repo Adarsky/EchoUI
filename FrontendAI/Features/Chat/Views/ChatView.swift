@@ -7,11 +7,13 @@ import UIKit
 struct ChatView: View {
     let bot: Bot
     let botID: UUID
+    let currentBotModel: BotModel?
     let isPreviewSeeded: Bool
 
     let maxContextMessages = 300
 
     @State var messages: [ChatMessageModel] = []
+    @State var selectedMessageIDs: Set<UUID>?
     @State var showCharacterProfile = false
     @State var inputText: String = ""
     @State var currentHistory: ChatHistory?
@@ -43,26 +45,25 @@ struct ChatView: View {
     @Environment(PersonaManager.self) var personaManager
     @Environment(PrivateChatAccess.self) var privateChatAccess: PrivateChatAccess?
     @Query var chatFolders: [ChatFolder]
-    @Query var allBots: [BotModel]
     @Query(sort: [SortDescriptor(\PersonaModel.name)]) var personas: [PersonaModel]
-    @State var savedBotModel: BotModel?
     @AppStorage(ChatAppearanceStorageKeys.appearanceRevision) var chatAppearanceRevision = 0
     @AppStorage(ChatSystemPrompt.markdownInstructionsKey) private var includeMarkdownInstructions = false
     @AppStorage(ChatStreamingStorageKeys.chunkFlushIntervalMs) var streamChunkFlushIntervalMs = ChatStreamingDefaults.chunkFlushIntervalMs
-    @State var activeChatAppearance = ChatAppearanceSnapshot.global()
-    @State var chatWallpaperImage: UIImage?
+    @State var activeChatAppearance = ChatAppearanceSnapshot.defaultValue
     @State var hasPositionedInitialMessages = false
     @State var isPositioningInitialMessages = false
 
-    init(bot: Bot) {
-        self.bot = bot
+    init(bot: BotModel) {
+        self.bot = bot.asBot()
         self.botID = bot.id
+        self.currentBotModel = bot
         self.isPreviewSeeded = false
     }
 
     init(bot: Bot, previewMessages: [ChatMessageModel]) {
         self.bot = bot
         self.botID = bot.id
+        self.currentBotModel = nil
         self.isPreviewSeeded = true
         self._messages = State(initialValue: previewMessages)
     }
@@ -79,8 +80,10 @@ struct ChatView: View {
         CharacterTextFormatting.normalized(bot.greeting)
     }
 
-    var currentBotModel: BotModel? {
-        savedBotModel ?? allBots.first { $0.id == botID }
+    var initialMessages: [ChatMessageModel] {
+        guard !currentGreeting.isEmpty else { return [] }
+        let greeting = ChatMessageModel(content: currentGreeting, isUser: false, isGreeting: true)
+        return greeting.isDiscardableEmptyAssistantPlaceholder ? [] : [greeting]
     }
 
     var currentPersona: PersonaModel? {
@@ -114,6 +117,7 @@ struct ChatView: View {
             guard !allowed else { return }
             cancelHistoryLoading()
             if isGenerating { stopGeneration() }
+            selectedMessageIDs = nil
             messages = []
             currentHistory = nil
             hasLoadedInitialHistory = false
@@ -125,15 +129,10 @@ struct ChatView: View {
         ZStack {
             chatBackground
 
-            VStack(spacing: 0) {
-                messagesScrollView
-            }
-            .environment(\.chatAppearance, activeChatAppearance)
+            messagesScrollView
         }
-        .overlay(alignment: .top) {
-            ChatNotificationOverlay(notification: $notification)
-                .environment(\.chatAppearance, activeChatAppearance)
-        }
+        .chatNotifications($notification)
+        .environment(\.chatAppearance, activeChatAppearance)
         .environment(\.bot, bot)
         .environment(\.isGenerating, isGenerating)
         .environment(\.showCursor, true)
@@ -141,24 +140,26 @@ struct ChatView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                navigationHeaderBar
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("New Chat", systemImage: "square.and.pencil") {
-                    startNewChatTapped()
+            if selectedMessageIDs == nil {
+                ToolbarItem(placement: .principal) {
+                    navigationHeaderBar
                 }
-                .disabled(isLoadingHistory)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("New Chat", systemImage: "square.and.pencil") {
+                        startNewChatTapped()
+                    }
+                    .disabled(isLoadingHistory)
+                }
             }
         }
         .onAppear {
-            migrateLegacyWallpaperIfNeeded()
-            refreshActiveAppearance()
-            restoreDraftIfNeeded()
             if !hasLoadedInitialHistory && !isLoadingHistory && !isManualHistoryLoad && !isPreviewSeeded {
                 hasLoadedInitialHistory = true
                 loadHistory()
             }
+            ChatAppearanceStore.migrateLegacyWallpaperIfNeeded()
+            refreshActiveAppearance()
+            restoreDraftIfNeeded()
         }
         .onChange(of: chatAppearanceRevision) { _, _ in
             refreshActiveAppearance()
@@ -173,6 +174,7 @@ struct ChatView: View {
             }
         }
         .onDisappear {
+            selectedMessageIDs = nil
             persistDraftImmediately()
             guard !showCharacterProfile else { return }
             cancelHistoryLoading()

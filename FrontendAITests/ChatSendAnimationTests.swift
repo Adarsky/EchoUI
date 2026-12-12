@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import FrontendAI
@@ -262,6 +263,57 @@ struct ChatSendAnimationTests {
         #expect(!coordinator.hides(message))
         #expect(!coordinator.hidesComposerText, "Finishing an interrupted handoff must restore the composer too")
         #expect(coordinator.source == nil)
+    }
+
+    @Test
+    func scrollingDuringSendMovesTheFlightDestinationWithTheBubble() async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let testWindow = UIWindow(windowScene: scene)
+        let windowID = ObjectIdentifier(testWindow)
+        let coordinator = ChatSendAnimationCoordinator()
+        coordinator.updateViewport(geometry(testWindow.bounds, windowID: windowID))
+        coordinator.prepare(source: source(frame: CGRect(x: 10, y: 300, width: 240, height: 44), windowID: windowID),
+                            existingMessageIDs: [], enabled: true)
+        let message = sentMessage()
+        var moveHistory: (() -> Void)?
+        let host = UIHostingController(rootView:
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: 80)
+                        Color.clear.frame(height: 60).id("scroll-target")
+                        Text(message.content)
+                            .frame(width: 100, height: 44)
+                            .modifier(ChatMessageSendEffect(message: message))
+                        Color.clear.frame(height: 600)
+                    }
+                }
+                .frame(width: 300, height: 400)
+                .coordinateSpace(name: ChatSendHistoryEffect.viewportSpace)
+                .onAppear { moveHistory = { proxy.scrollTo("scroll-target", anchor: .top) } }
+            }
+            .environment(\.chatSendAnimation, coordinator)
+        )
+        testWindow.rootViewController = host
+        testWindow.isHidden = false
+        defer {
+            testWindow.isHidden = true
+            testWindow.rootViewController = nil
+            coordinator.cancel()
+        }
+        host.view.layoutIfNeeded()
+        for _ in 0..<20 where coordinator.flight == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let original = try #require(coordinator.flight)
+        let scroll = try #require(moveHistory)
+        scroll()
+        for _ in 0..<20 where coordinator.flight?.destination == original.destination {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let adjusted = try #require(coordinator.flight)
+        #expect(adjusted.id == original.id)
+        #expect(abs(original.destination.frame.minY - adjusted.destination.frame.minY - 80) < 1)
     }
 
     @Test

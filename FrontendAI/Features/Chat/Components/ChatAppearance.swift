@@ -16,6 +16,8 @@ enum ChatAppearanceStorageKeys {
     static let botBubbleTransparent = "chatBotBubbleTransparent"
     static let userMessageBubbleWidthRatio = "chatUserMessageBubbleWidthRatio"
     static let botMessageBubbleWidthRatio = "chatBotMessageBubbleWidthRatio"
+    static let userMessageFullWidth = "chatUserMessageFullWidth"
+    static let botMessageFullWidth = "chatBotMessageFullWidth"
     static let messageBubbleWidthRatio = "chatMessageBubbleWidthRatio"
     static let userMessageBubbleCornerRadius = "chatUserMessageBubbleCornerRadius"
     static let botMessageBubbleCornerRadius = "chatBotMessageBubbleCornerRadius"
@@ -31,6 +33,7 @@ enum ChatAppearanceStorageKeys {
     static let notificationMaterial = "chatNotificationMaterial"
     static let appearanceRevision = "chatAppearanceRevision"
     static let appearancePresets = "chatAppearancePresets"
+    static let globalPresetID = "chatGlobalAppearancePresetID"
     static let botAppearancePrefix = "chatBotAppearance."
     static let chatAppearancePrefix = "chatSessionAppearance."
 }
@@ -173,6 +176,8 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
 
     var userMessageBubbleWidthRatio: Double
     var botMessageBubbleWidthRatio: Double
+    var userMessageFullWidth: Bool
+    var botMessageFullWidth: Bool
     var userMessageBubbleCornerRadius: Double
     var botMessageBubbleCornerRadius: Double
     var wallpaperPath: String
@@ -220,6 +225,8 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
         case botBubbleTransparent
         case userMessageBubbleWidthRatio
         case botMessageBubbleWidthRatio
+        case userMessageFullWidth
+        case botMessageFullWidth
         case userMessageBubbleCornerRadius
         case botMessageBubbleCornerRadius
         case wallpaperPath
@@ -244,6 +251,8 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
         botBubbleTransparent: Bool,
         userMessageBubbleWidthRatio: Double,
         botMessageBubbleWidthRatio: Double,
+        userMessageFullWidth: Bool = false,
+        botMessageFullWidth: Bool = false,
         userMessageBubbleCornerRadius: Double,
         botMessageBubbleCornerRadius: Double,
         wallpaperPath: String,
@@ -266,6 +275,8 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
         self.botBubbleTransparent = botBubbleTransparent
         self.userMessageBubbleWidthRatio = userMessageBubbleWidthRatio
         self.botMessageBubbleWidthRatio = botMessageBubbleWidthRatio
+        self.userMessageFullWidth = userMessageFullWidth
+        self.botMessageFullWidth = botMessageFullWidth
         self.userMessageBubbleCornerRadius = userMessageBubbleCornerRadius
         self.botMessageBubbleCornerRadius = botMessageBubbleCornerRadius
         self.wallpaperPath = wallpaperPath
@@ -292,6 +303,8 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
             botBubbleTransparent: try container.decode(Bool.self, forKey: .botBubbleTransparent),
             userMessageBubbleWidthRatio: try container.decode(Double.self, forKey: .userMessageBubbleWidthRatio),
             botMessageBubbleWidthRatio: try container.decode(Double.self, forKey: .botMessageBubbleWidthRatio),
+            userMessageFullWidth: try container.decodeIfPresent(Bool.self, forKey: .userMessageFullWidth) ?? false,
+            botMessageFullWidth: try container.decodeIfPresent(Bool.self, forKey: .botMessageFullWidth) ?? false,
             userMessageBubbleCornerRadius: try container.decodeIfPresent(Double.self, forKey: .userMessageBubbleCornerRadius) ?? ChatAppearanceDefaults.userMessageBubbleCornerRadius,
             botMessageBubbleCornerRadius: try container.decodeIfPresent(Double.self, forKey: .botMessageBubbleCornerRadius) ?? ChatAppearanceDefaults.botMessageBubbleCornerRadius,
             wallpaperPath: try container.decode(String.self, forKey: .wallpaperPath),
@@ -305,7 +318,10 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
     }
 
     static func global(defaults: UserDefaults = .standard) -> ChatAppearanceSnapshot {
-        ChatAppearanceSnapshot(
+        if let theme = ChatAppearancePresetStore.assignedPreset(forKey: ChatAppearanceStorageKeys.globalPresetID, defaults: defaults) {
+            return theme.appearance
+        }
+        return ChatAppearanceSnapshot(
             userBubbleRed: double(defaults, key: ChatAppearanceStorageKeys.userBubbleRed, fallback: ChatAppearanceDefaults.userBubbleRed),
             userBubbleGreen: double(defaults, key: ChatAppearanceStorageKeys.userBubbleGreen, fallback: ChatAppearanceDefaults.userBubbleGreen),
             userBubbleBlue: double(defaults, key: ChatAppearanceStorageKeys.userBubbleBlue, fallback: ChatAppearanceDefaults.userBubbleBlue),
@@ -318,6 +334,8 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
             botBubbleTransparent: bool(defaults, key: ChatAppearanceStorageKeys.botBubbleTransparent, fallback: ChatAppearanceDefaults.botBubbleTransparent),
             userMessageBubbleWidthRatio: double(defaults, key: ChatAppearanceStorageKeys.userMessageBubbleWidthRatio, fallback: ChatAppearanceDefaults.userMessageBubbleWidthRatio),
             botMessageBubbleWidthRatio: double(defaults, key: ChatAppearanceStorageKeys.botMessageBubbleWidthRatio, fallback: ChatAppearanceDefaults.botMessageBubbleWidthRatio),
+            userMessageFullWidth: defaults.bool(forKey: ChatAppearanceStorageKeys.userMessageFullWidth),
+            botMessageFullWidth: defaults.bool(forKey: ChatAppearanceStorageKeys.botMessageFullWidth),
             userMessageBubbleCornerRadius: double(defaults, key: ChatAppearanceStorageKeys.userMessageBubbleCornerRadius, fallback: ChatAppearanceDefaults.userMessageBubbleCornerRadius),
             botMessageBubbleCornerRadius: double(defaults, key: ChatAppearanceStorageKeys.botMessageBubbleCornerRadius, fallback: ChatAppearanceDefaults.botMessageBubbleCornerRadius),
             wallpaperPath: defaults.string(forKey: ChatAppearanceStorageKeys.wallpaperPath) ?? "",
@@ -345,6 +363,8 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
 
         defaults.set(userMessageBubbleWidthRatio, forKey: ChatAppearanceStorageKeys.userMessageBubbleWidthRatio)
         defaults.set(botMessageBubbleWidthRatio, forKey: ChatAppearanceStorageKeys.botMessageBubbleWidthRatio)
+        defaults.set(userMessageFullWidth, forKey: ChatAppearanceStorageKeys.userMessageFullWidth)
+        defaults.set(botMessageFullWidth, forKey: ChatAppearanceStorageKeys.botMessageFullWidth)
         defaults.set(clampedUserMessageBubbleCornerRadius, forKey: ChatAppearanceStorageKeys.userMessageBubbleCornerRadius)
         defaults.set(clampedBotMessageBubbleCornerRadius, forKey: ChatAppearanceStorageKeys.botMessageBubbleCornerRadius)
         defaults.set(wallpaperPath, forKey: ChatAppearanceStorageKeys.wallpaperPath)
@@ -362,6 +382,12 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
 
     var clampedBotMessageBubbleWidthRatio: Double {
         min(max(botMessageBubbleWidthRatio, 0.45), 1.0)
+    }
+
+    func usesFullWidthLayout(isUser: Bool) -> Bool {
+        isUser
+            ? userMessageFullWidth && clampedUserMessageBubbleWidthRatio == 1
+            : botMessageFullWidth && clampedBotMessageBubbleWidthRatio == 1
     }
 
     var clampedUserMessageBubbleCornerRadius: Double {
@@ -527,9 +553,13 @@ enum ChatAppearanceStore {
         defaults: UserDefaults = .standard,
         bumpRevision: Bool = true
     ) {
+        ChatAppearancePresetStore.mutationLock.lock()
+        defer { ChatAppearancePresetStore.mutationLock.unlock() }
+        let previousWallpaper = snapshot(for: scope, botID: botID, chatID: chatID, defaults: defaults).wallpaperPath
         switch scope {
         case .global:
             appearance.writeToGlobal(defaults: defaults)
+            defaults.removeObject(forKey: ChatAppearanceStorageKeys.globalPresetID)
         case .bot:
             guard let botID else { return }
             saveOverride(appearance, forKey: botOverrideKey(botID), defaults: defaults)
@@ -538,6 +568,9 @@ enum ChatAppearanceStore {
             saveOverride(appearance, forKey: chatOverrideKey(chatID), defaults: defaults)
         }
 
+        if previousWallpaper != appearance.wallpaperPath {
+            ChatAppearancePresetStore.removeWallpaperIfUnused(previousWallpaper, defaults: defaults)
+        }
         if bumpRevision {
             self.bumpRevision(defaults: defaults)
         }
@@ -549,13 +582,13 @@ enum ChatAppearanceStore {
         chatID: String?,
         defaults: UserDefaults = .standard
     ) {
+        ChatAppearancePresetStore.mutationLock.lock()
+        defer { ChatAppearancePresetStore.mutationLock.unlock() }
+        let previousWallpaper = snapshot(for: scope, botID: botID, chatID: chatID, defaults: defaults).wallpaperPath
         switch scope {
         case .global:
-            let oldAppearance = ChatAppearanceSnapshot.global(defaults: defaults)
-            if !oldAppearance.wallpaperPath.isEmpty {
-                ChatWallpaperStore.removeWallpaper(at: oldAppearance.wallpaperPath)
-            }
             ChatAppearanceSnapshot.defaultValue.writeToGlobal(defaults: defaults)
+            defaults.removeObject(forKey: ChatAppearanceStorageKeys.globalPresetID)
             ChatWallpaperStore.clearLegacyBase64Storage(defaults: defaults)
         case .bot:
             guard let botID else { return }
@@ -565,27 +598,34 @@ enum ChatAppearanceStore {
             defaults.removeObject(forKey: chatOverrideKey(chatID))
         }
 
+        ChatAppearancePresetStore.removeWallpaperIfUnused(previousWallpaper, defaults: defaults)
         bumpRevision(defaults: defaults)
     }
 
     static func migrateLegacyWallpaperIfNeeded(defaults: UserDefaults = .standard) {
-        var globalAppearance = ChatAppearanceSnapshot.global(defaults: defaults)
-        let oldPath = globalAppearance.wallpaperPath
-        ChatWallpaperStore.migrateLegacyBase64IfNeeded(path: &globalAppearance.wallpaperPath, defaults: defaults)
-        ChatWallpaperStore.normalizeStoredPath(&globalAppearance.wallpaperPath)
+        guard defaults.object(forKey: ChatAppearanceStorageKeys.globalPresetID) == nil else { return }
+        let oldPath = defaults.string(forKey: ChatAppearanceStorageKeys.wallpaperPath) ?? ""
+        var path = oldPath
+        ChatWallpaperStore.migrateLegacyBase64IfNeeded(path: &path, defaults: defaults)
+        // An explicitly empty path is a cleared wallpaper. Another saved theme can still own the legacy file.
+        if !path.isEmpty || defaults.object(forKey: ChatAppearanceStorageKeys.wallpaperPath) == nil {
+            ChatWallpaperStore.normalizeStoredPath(&path)
+        }
 
-        if globalAppearance.wallpaperPath != oldPath {
-            globalAppearance.writeToGlobal(defaults: defaults)
+        if path != oldPath {
+            defaults.set(path, forKey: ChatAppearanceStorageKeys.wallpaperPath)
             bumpRevision(defaults: defaults)
         }
     }
 
     private static func override(forKey key: String, defaults: UserDefaults) -> ChatAppearanceSnapshot? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(ChatAppearanceSnapshot.self, from: data)
+        if let data = defaults.data(forKey: key) {
+            return try? JSONDecoder().decode(ChatAppearanceSnapshot.self, from: data)
+        }
+        return ChatAppearancePresetStore.assignedPreset(forKey: key, defaults: defaults)?.appearance
     }
 
-    private static func saveOverride(
+    static func saveOverride(
         _ appearance: ChatAppearanceSnapshot,
         forKey key: String,
         defaults: UserDefaults
@@ -594,65 +634,17 @@ enum ChatAppearanceStore {
         defaults.set(data, forKey: key)
     }
 
-    private static func botOverrideKey(_ botID: UUID) -> String {
+    static func botOverrideKey(_ botID: UUID) -> String {
         ChatAppearanceStorageKeys.botAppearancePrefix + botID.uuidString.lowercased()
     }
 
-    private static func chatOverrideKey(_ chatID: String) -> String {
+    static func chatOverrideKey(_ chatID: String) -> String {
         ChatAppearanceStorageKeys.chatAppearancePrefix + chatID
     }
 
-    private static func bumpRevision(defaults: UserDefaults) {
+    static func bumpRevision(defaults: UserDefaults) {
         let current = defaults.integer(forKey: ChatAppearanceStorageKeys.appearanceRevision)
         defaults.set(current + 1, forKey: ChatAppearanceStorageKeys.appearanceRevision)
-    }
-}
-
-enum ChatAppearancePresetStore {
-    static func load(defaults: UserDefaults = .standard) -> [ChatAppearancePreset] {
-        guard let data = defaults.data(forKey: ChatAppearanceStorageKeys.appearancePresets),
-              let presets = try? JSONDecoder().decode([ChatAppearancePreset].self, from: data)
-        else {
-            return []
-        }
-
-        return presets.sorted { $0.createdAt > $1.createdAt }
-    }
-
-    @discardableResult
-    static func savePreset(
-        named name: String,
-        appearance: ChatAppearanceSnapshot,
-        defaults: UserDefaults = .standard
-    ) -> [ChatAppearancePreset] {
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        var savedAppearance = appearance
-        if let copiedWallpaperPath = ChatWallpaperStore.copyWallpaper(from: appearance.wallpaperPath) {
-            savedAppearance.wallpaperPath = copiedWallpaperPath
-        }
-
-        let preset = ChatAppearancePreset(
-            name: trimmedName.isEmpty ? "Chat Style" : trimmedName,
-            appearance: savedAppearance
-        )
-        let presets = [preset] + load(defaults: defaults)
-        save(presets, defaults: defaults)
-        return presets
-    }
-
-    static func delete(_ preset: ChatAppearancePreset, defaults: UserDefaults = .standard) -> [ChatAppearancePreset] {
-        if !preset.appearance.wallpaperPath.isEmpty {
-            ChatWallpaperStore.removeWallpaper(at: preset.appearance.wallpaperPath)
-        }
-
-        let presets = load(defaults: defaults).filter { $0.id != preset.id }
-        save(presets, defaults: defaults)
-        return presets
-    }
-
-    private static func save(_ presets: [ChatAppearancePreset], defaults: UserDefaults) {
-        guard let data = try? JSONEncoder().encode(presets) else { return }
-        defaults.set(data, forKey: ChatAppearanceStorageKeys.appearancePresets)
     }
 }
 
@@ -689,12 +681,21 @@ enum ChatWallpaperStore {
         return UIImage(contentsOfFile: resolvedPath)
     }
 
+    @concurrent
+    static func loadImageForDisplay(from path: String) async -> UIImage? {
+        guard !Task.isCancelled, let image = loadImage(from: path), !Task.isCancelled else { return nil }
+        return image.preparingForDisplay() ?? image
+    }
+
     static func removeWallpaper(at path: String) {
         let fm = FileManager.default
 
-        if let resolvedPath = resolvePathReference(path),
-           fm.fileExists(atPath: resolvedPath) {
-            try? fm.removeItem(atPath: resolvedPath)
+        guard let resolvedPath = resolvePathReference(path) else { return }
+        let file = URL(fileURLWithPath: resolvedPath).standardizedFileURL
+        let isManagedWallpaper = file.deletingLastPathComponent().path == (try? wallpapersDirectoryURL().standardizedFileURL.path)
+            || file.path == (try? legacyWallpaperFileURL().standardizedFileURL.path)
+        if isManagedWallpaper && fm.fileExists(atPath: file.path) {
+            try? fm.removeItem(at: file)
         }
     }
 
@@ -775,6 +776,7 @@ enum ChatWallpaperStore {
     }
 
     private static func resolveExistingPath(from path: String) -> String? {
+        guard !path.isEmpty else { return nil }
         let fm = FileManager.default
 
         if let directPath = resolvePathReference(path),

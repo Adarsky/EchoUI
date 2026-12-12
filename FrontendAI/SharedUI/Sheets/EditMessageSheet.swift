@@ -40,6 +40,7 @@ struct EditMessageSheet: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save", action: save)
+                            .disabled(!isUser && !ChatMessageModel.hasVisibleAnswer(in: draftText))
                             .bold()
                             .keyboardShortcut("s", modifiers: .command)
                             .accessibilityIdentifier("message-editor.save")

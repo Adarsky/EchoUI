@@ -10,6 +10,7 @@ struct ChatInputBar: View {
 
     let onSend: (ChatSendSource?) -> Void
     let onStop: () -> Void
+    let onGenerateResponse: (() -> Void)?
     let onMeasuredHeightChange: (CGFloat) -> Void
     var hidesDepartingText = false
 
@@ -38,6 +39,7 @@ struct ChatInputBar: View {
         placeholder: String,
         onSend: @escaping (ChatSendSource?) -> Void,
         onStop: @escaping () -> Void,
+        onGenerateResponse: (() -> Void)? = nil,
         onMeasuredHeightChange: @escaping (CGFloat) -> Void = { _ in },
         hidesDepartingText: Bool = false
     ) {
@@ -48,12 +50,14 @@ struct ChatInputBar: View {
         self.placeholder = placeholder
         self.onSend = onSend
         self.onStop = onStop
+        self.onGenerateResponse = onGenerateResponse
         self.onMeasuredHeightChange = onMeasuredHeightChange
         self.hidesDepartingText = hidesDepartingText
     }
 
     private enum ButtonVisualState: Equatable {
         case idle
+        case reply
         case thinking
         case generating
 
@@ -61,6 +65,8 @@ struct ChatInputBar: View {
             switch self {
             case .idle:
                 return "arrow.up"
+            case .reply:
+                return "sparkles"
             case .thinking:
                 return "ellipsis"
             case .generating:
@@ -68,14 +74,21 @@ struct ChatInputBar: View {
             }
         }
 
-        var isStopAction: Bool {
-            self != .idle
+        var title: LocalizedStringKey {
+            switch self {
+            case .idle: "Send message"
+            case .reply: "Generate response"
+            case .thinking, .generating: "Stop generating"
+            }
         }
     }
 
     private var buttonVisualState: ButtonVisualState {
-        guard isGenerating else { return .idle }
-        return isThinking ? .thinking : .generating
+        if isGenerating { return isThinking ? .thinking : .generating }
+        if onGenerateResponse != nil && inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .reply
+        }
+        return .idle
     }
 
     private var inputFieldShape: RoundedRectangle {
@@ -225,7 +238,7 @@ struct ChatInputBar: View {
         .buttonBorderShape(.capsule)
         .glassEffect(.regular.tint(.white.opacity(1.0)).interactive())
         .frame(width: sendButtonStyle.buttonWidth, height: sendButtonHeight)
-        .accessibilityLabel(visualState.isStopAction ? "Stop generating" : "Send message")
+        .accessibilityLabel(visualState.title)
         .animation(.easeInOut(duration: 0.28), value: visualState)
     }
 
@@ -252,9 +265,15 @@ struct ChatInputBar: View {
     }
 
     private func performPrimaryAction() {
-        if buttonVisualState.isStopAction {
+        switch buttonVisualState {
+        case .thinking, .generating:
             onStop()
             return
+        case .reply:
+            onGenerateResponse?()
+            return
+        case .idle:
+            break
         }
 
         guard !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }

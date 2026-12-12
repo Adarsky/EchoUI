@@ -3,6 +3,7 @@ import SwiftUI
 struct ChatMarkdownImageView: View {
     let url: URL
     let alternative: String
+    @Environment(\.chatClipboard) private var clipboard
     @State private var image: UIImage?
     @State private var request: LoadRequest?
     @State private var isLoading = false
@@ -52,10 +53,13 @@ struct ChatMarkdownImageView: View {
                 .contextMenu {
                     Text(url.absoluteString)
                     Button("Copy", systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = url.absoluteString
+                        clipboard.copy(url.absoluteString)
                     }
                 }
             }
+        }
+        .task(id: url) {
+            await restoreCachedImage()
         }
         .task(id: request) {
             guard let request, request.url == url else { return }
@@ -67,6 +71,12 @@ struct ChatMarkdownImageView: View {
             didFail = false
             isLoading = false
         }
+    }
+
+    private func restoreCachedImage() async {
+        let cached = await ChatMarkdownImageLoader.shared.cachedImage(at: url)
+        guard !Task.isCancelled, image == nil, request == nil, let cached else { return }
+        image = cached
     }
 
     private func loadImage(for request: LoadRequest) async {

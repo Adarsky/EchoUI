@@ -138,6 +138,19 @@ struct ChatInteractionTests {
     }
 
     @Test
+    func reboundingAtTheBottomKeepsFollowingWhenTheKeyboardOpens() {
+        var state = ChatAutoScrollState()
+        state.update(from: .init(visibleTop: 530, distanceToBottom: 0),
+                     to: .init(visibleTop: 500, distanceToBottom: 0),
+                     isUserScrolling: true, bottomThreshold: 24)
+        state.update(from: .init(visibleTop: 500, distanceToBottom: 0),
+                     to: .init(visibleTop: 500, distanceToBottom: 280),
+                     isUserScrolling: false, bottomThreshold: 24)
+        #expect(state.isFollowing)
+        #expect(!state.showsScrollToBottom)
+    }
+
+    @Test
     func scrollButtonDoesNotFlickerOrAppearDuringAutomaticScrolling() {
         var state = ChatAutoScrollState()
         state.update(from: .init(visibleTop: 500, distanceToBottom: 0),

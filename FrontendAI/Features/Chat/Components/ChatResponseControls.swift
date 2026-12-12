@@ -10,16 +10,19 @@ struct ChatResponseControls: View {
     let next: () -> Void
     let regenerate: () -> Void
 
+    @ScaledMetric(relativeTo: .body) private var buttonDiameter: CGFloat = 32
+
     var body: some View {
+        let hitInset = max(0, (ChatMessageActionButton.minimumHitDiameter - buttonDiameter) / 2)
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 0) {
-                ChatMessageActionButton(title: "Previous response", symbol: "chevron.left", action: previous)
+                ChatMessageActionButton(title: "Previous response", symbol: "chevron.left", diameter: buttonDiameter, action: previous)
                     .disabled(variantCount < 2)
-                ChatMessageActionButton(title: "Next response", symbol: "chevron.right", action: next)
+                ChatMessageActionButton(title: "Next response", symbol: "chevron.right", diameter: buttonDiameter, action: next)
                     .disabled(variantCount < 2)
                 if showsRegenerate {
                     ChatMessageActionButton(title: "Regenerate response", symbol: "arrow.clockwise",
-                                            rotation: regenerateRotation, action: regenerate)
+                                            diameter: buttonDiameter, rotation: regenerateRotation, action: regenerate)
                 }
                 Text("\(currentIndex + 1)/\(max(variantCount, 1))")
                     .font(.footnote.monospacedDigit())
@@ -28,6 +31,8 @@ struct ChatResponseControls: View {
             }
             .disabled(isDisabled)
         }
+        // Align the visible circle while keeping its larger hit target centered.
+        .padding(.leading, -hitInset)
         .accessibilityIdentifier("chat.response-controls")
     }
 }

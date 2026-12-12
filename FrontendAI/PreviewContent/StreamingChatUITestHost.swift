@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Reproducible production chat, with a local stream instead of a configured API.
 struct StreamingChatUITestHost: View {
+    @State private var selectedMessageIDs: Set<UUID>?
     @State private var messages = initialMessages()
     @State private var inputText = ProcessInfo.processInfo.arguments.contains("--chat-long-draft")
         ? "Tell me a long story about something.\nUse Markdown and several chapters.\nInclude a surprising ending.\nMake the characters memorable.\nContinue with more details."
@@ -18,6 +19,26 @@ struct StreamingChatUITestHost: View {
     }
 
     private static func initialMessages() -> [ChatMessageModel] {
+        if ProcessInfo.processInfo.arguments.contains("--chat-reply-in-history") {
+            let earlierMessages = (1...16).map { index in
+                ChatMessageModel(content: "Earlier message \(index).", isUser: true)
+            }
+            let shortReply = "The concise answer."
+            let expandedReply = """
+                The expanded answer.
+
+                The first option is to take the trail along the river.
+
+                The second option is to follow the road past the forest.
+                """
+            let laterMessages = (1...6).map { index in
+                ChatMessageModel(content: "Follow-up \(index).\n\nTell me more about the route.", isUser: true)
+            }
+            return earlierMessages + [
+                ChatMessageModel(content: "Which route should I take?", isUser: true),
+                ChatMessageModel(content: shortReply, isUser: false, variants: [shortReply, expandedReply])
+            ] + laterMessages
+        }
         if ProcessInfo.processInfo.arguments.contains("--chat-tall-reply") {
             let longReply = "# Long response begins here\n\n" + (1...80).map {
                 "Paragraph \($0). The traveler followed the river through the forest, listening to the wind and looking for the road home."
@@ -49,12 +70,15 @@ struct StreamingChatUITestHost: View {
                                     sendButtonStyle: .defaultValue, placeholder: "Message"),
                     completedResponseCount: completedResponseCount
                 ),
-                bindings: ChatScreenBindings(inputText: $inputText),
+                bindings: ChatScreenBindings(inputText: $inputText, selectedMessageIDs: $selectedMessageIDs),
                 actions: ChatScreenActions(
                     messages: .init(regenerate: regenerate, switchVariant: { id, offset in
                         messages.first(where: { $0.id == id })?.switchVariant(offset: offset)
                     }, edit: { _ in },
-                                    delete: { _ in }, branch: { _ in }),
+                                    delete: { ids in
+                                        messages.removeAll { ids.contains($0.id) }
+                                        return true
+                                    }, branch: { _ in }),
                     composer: .init(send: send, stop: stop)
                 )
             )
@@ -98,6 +122,7 @@ struct StreamingChatUITestHost: View {
             }
             .navigationTitle("Streaming preview")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 Button("Send sample", action: send).disabled(generating)
                     .accessibilityIdentifier("streaming.send")

@@ -29,12 +29,15 @@ struct FrontendAIApp: App {
                 case let .failed(failure):
                     StoreStartupFailureView(failure: failure)
                 case .protectedDataUnavailable:
-                    LoadScreen()
+                    LoadScreen(isWaitingForUnlock: true)
                         .onAppear(perform: retryStoreBootstrapIfProtectedDataIsAvailable)
                         .retryingWhenProtectedDataBecomesAvailable(retryStoreBootstrap)
                 }
             }
             .task {
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--loading-screen-ui-testing") { return }
+                #endif
                 if case .loading = storeBootstrap { retryStoreBootstrap() }
             }
         }
@@ -84,6 +87,10 @@ private struct FrontendAIAppRoot: View {
                 CharacterEditorUITestHost()
             } else if ProcessInfo.processInfo.arguments.contains("--personas-ui-testing") {
                 PersonasUITestHost()
+            } else if ProcessInfo.processInfo.arguments.contains("--folder-paging-ui-testing") {
+                FolderPagingUITestHost()
+            } else if ProcessInfo.processInfo.arguments.contains("--chat-archive-ui-testing") {
+                ChatArchiveUITestHost()
             } else if ProcessInfo.processInfo.arguments.contains("--character-profile-ui-testing") {
                 CharacterProfileUITestHost()
             } else if ProcessInfo.processInfo.arguments.contains("--streaming-chat-ui-testing") {
@@ -94,6 +101,8 @@ private struct FrontendAIAppRoot: View {
                 MarkdownUITestHost()
             } else if ProcessInfo.processInfo.arguments.contains("--message-editor-ui-testing") {
                 MessageEditorUITestHost()
+            } else if ProcessInfo.processInfo.arguments.contains("--backup-export-ui-testing") {
+                BackupExportUITestHost()
             } else {
                 MainPage()
             }
@@ -101,6 +110,7 @@ private struct FrontendAIAppRoot: View {
             MainPage()
             #endif
         }
+            .modifier(ChatBranchMenuHost())
             .environment(personaManager)
             .modelContainer(modelContainer)
             .onAppear {

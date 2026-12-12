@@ -42,6 +42,29 @@ struct ChatMarkdownImageSecurityTests {
         #expect(ImageSecurityFixtureProtocol.stats.snapshot(token).requests == 0)
     }
 
+    @Test @MainActor
+    func cachedImageLookupRestoresCompletedImagesWithoutDownloading() async throws {
+        let stats = ImageSecurityFixtureStats()
+        let token = UUID().uuidString
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        let loader = ChatMarkdownImageLoader(download: { _ in
+            stats.started(token)
+            return data
+        })
+        let url = try #require(URL(string: "https://images.example.com/cached.png"))
+        let missingURL = try #require(URL(string: "https://images.example.com/missing.png"))
+
+        #expect(await loader.cachedImage(at: url) == nil)
+        #expect(stats.snapshot(token).requests == 0)
+        let loaded = try #require(try await loader.image(at: url))
+        #expect(await loader.cachedImage(at: url) === loaded)
+        #expect(await loader.cachedImage(at: missingURL) == nil)
+        #expect(stats.snapshot(token).requests == 1)
+    }
+
     @Test(arguments: ["header", "chunked"])
     func oversizedImageIsCancelledBeforeTheWholeBody(_ mode: String) async throws {
         let token = UUID().uuidString

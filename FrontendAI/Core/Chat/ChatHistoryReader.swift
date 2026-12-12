@@ -1,91 +1,93 @@
 import Foundation
 import SwiftData
 
-struct ChatHistorySnapshot: Sendable {
+struct ChatHistorySnapshot {
     let id: PersistentIdentifier
-    let messages: [ChatHistoryMessageSnapshot]
+    let messages: [ChatMessageModel]
 }
 
-struct ChatHistoryMessageSnapshot: Sendable {
-    let id: UUID
-    let text: String
-    let isUser: Bool
-    let timestamp: Date
-    let variants: [String]?
-    let currentIndex: Int
-    let isGreeting: Bool?
-    let messageFormatVersion: Int?
-    let variantFailureData: Data?
-
-    init(_ entity: ChatMessageEntity, historyDate: Date) {
-        id = entity.id
-        text = entity.text
-        isUser = entity.isUser
-        timestamp = entity.timestamp ?? historyDate
-        variants = entity.variants
-        currentIndex = entity.currentVariantIndex ?? 0
-        isGreeting = entity.isGreeting
-        messageFormatVersion = entity.messageFormatVersion
-        variantFailureData = entity.variantFailureData
-    }
-
-    @MainActor
-    func makeMessage(greeting: String, index: Int) -> ChatMessageModel {
-        let original = ChatStoredVariant.restore(texts: [variants?.first ?? text], formatVersion: messageFormatVersion,
-                                                failureData: variantFailureData, allowsLegacyEnvelope: !isUser).first
-        let greetingMatch = !isUser && (isGreeting ?? (index == 0 && original?.failure == nil &&
-            CharacterTextFormatting.normalized(original?.content ?? "") == CharacterTextFormatting.normalized(greeting)))
-        return ChatMessageModel(id: id, content: text, isUser: isUser, timestamp: timestamp, variants: variants,
-                                currentIndex: currentIndex, restorePersistedFailures: true,
-                                messageFormatVersion: messageFormatVersion, variantFailureData: variantFailureData,
-                                isGreeting: greetingMatch)
-    }
-}
-
-/// Created off the main actor, so database reads and sorting use a separate context.
+/// Created off the main actor. Only the freshly restored messages leave the reader.
 @ModelActor
 actor ChatHistoryReader {
-    func load(botID: UUID, preferredID: PersistentIdentifier?, rememberedIdentifier: String?) throws -> ChatHistorySnapshot? {
+    func load(botID: UUID, preferredID: PersistentIdentifier?, rememberedIdentifier: String?,
+              greeting: String) throws -> sending ChatHistorySnapshot? {
         try Task.checkCancellation()
         let history: ChatHistory?
         if let preferredID {
-            var descriptor = FetchDescriptor<ChatHistory>(predicate: #Predicate { $0.persistentModelID == preferredID })
-            descriptor.fetchLimit = 1
-            guard let selected = try modelContext.fetch(descriptor).first else {
-                throw CocoaError(.validationMissingMandatoryProperty)
+            history = try firstHistory(matching: #Predicate {
+                $0.persistentModelID == preferredID && $0.botID == botID
+            })
+            if history == nil {
+                // A deleted selection is a load failure. A selection owned by another bot is inaccessible.
+                let byID = FetchDescriptor<ChatHistory>(predicate: #Predicate { $0.persistentModelID == preferredID })
+                guard try modelContext.fetchCount(byID) > 0 else {
+                    throw CocoaError(.validationMissingMandatoryProperty)
+                }
             }
-            history = selected
         } else {
-            history = try rememberedHistory(botID: botID, identifier: rememberedIdentifier) ?? latestHistory(botID: botID)
+            history = try rememberedHistory(botID: botID, identifier: rememberedIdentifier) ?? firstHistory(
+                matching: #Predicate { $0.botID == botID }, sortBy: [SortDescriptor(\.date, order: .reverse)]
+            )
         }
-        guard let history, history.botID == botID else { return nil }
-        let ordered = history.messages.sorted { $0.index < $1.index }
-        var messages: [ChatHistoryMessageSnapshot] = []
-        messages.reserveCapacity(ordered.count)
-        for message in ordered {
+        guard let history else { return nil }
+
+        // Read each SwiftData index once, including when the relationship is out of order.
+        var ordered = try history.messages.map { entity in
             try Task.checkCancellation()
-            messages.append(ChatHistoryMessageSnapshot(message, historyDate: history.date))
+            return (index: entity.index, entity: entity)
+        }
+        ordered.sort { $0.index < $1.index }
+        let historyDate = history.date
+        var messages: [ChatMessageModel] = []
+        messages.reserveCapacity(ordered.count)
+        for (offset, item) in ordered.enumerated() {
+            try Task.checkCancellation()
+            let message = Self.restore(item.entity, historyDate: historyDate, isFirst: offset == 0, greeting: greeting)
+            if !message.isDiscardableEmptyAssistantPlaceholder { messages.append(message) }
         }
         return ChatHistorySnapshot(id: history.persistentModelID, messages: messages)
     }
 
-    private func latestHistory(botID: UUID) throws -> ChatHistory? {
-        var descriptor = FetchDescriptor<ChatHistory>(predicate: #Predicate { $0.botID == botID },
-                                                      sortBy: [SortDescriptor(\.date, order: .reverse)])
+    private func firstHistory(matching predicate: Predicate<ChatHistory>,
+                              sortBy: [SortDescriptor<ChatHistory>] = []) throws -> ChatHistory? {
+        var descriptor = FetchDescriptor(predicate: predicate, sortBy: sortBy)
         descriptor.fetchLimit = 1
+        descriptor.relationshipKeyPathsForPrefetching = [\.messages]
         return try modelContext.fetch(descriptor).first
     }
 
     private func rememberedHistory(botID: UUID, identifier: String?) throws -> ChatHistory? {
         guard let identifier, let id = UUID(uuidString: identifier) else { return nil }
-        var byHistoryID = FetchDescriptor<ChatHistory>(predicate: #Predicate { $0.botID == botID && $0.historyID == id })
-        byHistoryID.fetchLimit = 1
-        if let history = try modelContext.fetch(byHistoryID).first { return history }
+        if let history = try firstHistory(matching: #Predicate { $0.botID == botID && $0.historyID == id }) {
+            return history
+        }
         // Earlier versions remembered the first message ID, not the history ID.
-        var byMessageID = FetchDescriptor<ChatHistory>(predicate: #Predicate {
+        return try firstHistory(matching: #Predicate {
             $0.botID == botID && $0.messages.contains { $0.id == id }
         })
-        byMessageID.fetchLimit = 1
-        return try modelContext.fetch(byMessageID).first
+    }
+
+    private static func restore(_ entity: ChatMessageEntity, historyDate: Date,
+                                isFirst: Bool, greeting: String) -> ChatMessageModel {
+        let isUser = entity.isUser
+        let text = entity.text
+        let variants = entity.variants
+        let formatVersion = entity.messageFormatVersion
+        let failureData = entity.variantFailureData
+        let isGreeting: Bool
+        if let saved = entity.isGreeting {
+            isGreeting = saved
+        } else if isFirst && !isUser {
+            let original = ChatStoredVariant.restore(texts: [variants?.first ?? text], formatVersion: formatVersion,
+                                                     failureData: failureData, allowsLegacyEnvelope: true).first
+            isGreeting = original?.failure == nil
+                && CharacterTextFormatting.normalized(original?.content ?? "") == CharacterTextFormatting.normalized(greeting)
+        } else {
+            isGreeting = false
+        }
+        return ChatMessageModel(id: entity.id, content: text, isUser: isUser, timestamp: entity.timestamp ?? historyDate,
+                                variants: variants, currentIndex: entity.currentVariantIndex ?? 0,
+                                restorePersistedFailures: true, messageFormatVersion: formatVersion,
+                                variantFailureData: failureData, isGreeting: isGreeting)
     }
 }

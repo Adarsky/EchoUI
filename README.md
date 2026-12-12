@@ -121,6 +121,8 @@ EchoUI can stream chat responses, load model lists, use optional Bearer token au
 Open **Settings > Local Data Recovery** to export the active data store, import a backup, or manage saved recovery copies.
 
 - **Export Active Store** saves a consistent copy, including committed changes in the database journal. Export and restore require device authentication.
+- Export hands the completed file directly to the system Files picker, avoiding large-file staging through SwiftUI Transferable. Preparation runs in the background and can be canceled.
+- **Create Local Backup** saves a recovery copy inside the app without opening Files. It appears under **Backups** and can be restored or exported later. This is an on-device fallback, not an off-device backup: deleting the app removes it.
 - **Clean Up Older Backups** previews the number of copies and space to free. It keeps the newest backup that passes integrity and app compatibility checks, any newer copies, and any backup scheduled for restoration. Deletion requires confirmation and does not change the active chats.
 - **Delete This Backup** removes one confirmed copy only when another verified recovery copy remains. A backup scheduled for restoration cannot be deleted.
 - Imports and restores retain local recovery copies; launching the app does not create a new backup. Cleanup is manual, so old versions are never silently discarded.

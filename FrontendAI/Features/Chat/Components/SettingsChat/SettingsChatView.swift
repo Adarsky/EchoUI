@@ -120,12 +120,6 @@ struct SettingsChatView: View {
             }
 
             NavigationLink {
-                TokenSpeedChangeView()
-            } label: {
-                Label("Token Speed", systemImage: "hare")
-            }
-
-            NavigationLink {
                 InputBarSettings()
             } label: {
                 Label("Input Bar Appearance", systemImage: "arrow.up")

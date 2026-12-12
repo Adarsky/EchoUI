@@ -19,71 +19,58 @@ extension ChatView {
             historyLoadID = requestID
             isLoadingHistory = true
             historyLoadFailed = false
-            savedBotModel = allBots.first { $0.id == botID }
             let container = modelContext.container
             let identifier = UserDefaults.standard.string(forKey: lastOpenedHistoryDefaultsKey)
             let requestedBotID = botID
-            historyLoadTask = Task { @MainActor in
-                defer {
-                    if historyLoadID == requestID {
-                        isLoadingHistory = false
-                        historyLoadTask = nil
-                        historyLoadID = nil
-                    }
-                }
+            let greeting = bot.greeting
+            // Start the read while the main actor lays out the destination.
+            historyLoadTask = Task.detached(priority: .userInitiated) {
+                let reader = ChatHistoryReader(modelContainer: container)
+                let result: Result<ChatHistorySnapshot?, Error>
                 do {
-                    let read = Task.detached(priority: .userInitiated) {
-                        let reader = ChatHistoryReader(modelContainer: container)
-                        return try await reader.load(botID: requestedBotID, preferredID: preferredID,
-                                                     rememberedIdentifier: identifier)
-                    }
-                    let snapshot = try await withTaskCancellationHandler {
-                        try await read.value
-                    } onCancel: {
-                        read.cancel()
-                    }
-                    try Task.checkCancellation()
-                    guard historyLoadID == requestID, canAccessCurrentChat else { return }
-                    var restored: [ChatMessageModel] = []
-                    if let snapshot {
-                        restored.reserveCapacity(snapshot.messages.count)
-                        for (index, value) in snapshot.messages.enumerated() {
-                            if index.isMultiple(of: 24) {
-                                await Task.yield()
-                                try Task.checkCancellation()
-                                guard historyLoadID == requestID, canAccessCurrentChat else { return }
-                            }
-                            let message = value.makeMessage(greeting: currentGreeting, index: index)
-                            if !message.isDiscardableEmptyAssistantPlaceholder { restored.append(message) }
-                        }
-                        let savedID = snapshot.id
-                        var descriptor = FetchDescriptor<ChatHistory>(predicate: #Predicate { $0.persistentModelID == savedID })
-                        descriptor.fetchLimit = 1
-                        guard let history = try modelContext.fetch(descriptor).first else {
-                            throw CocoaError(.validationMissingMandatoryProperty)
-                        }
-                        currentHistory = history
-                        applyPersonaOverride(from: history)
-                        rememberOpenedHistory(history)
-                    } else {
-                        currentHistory = nil
-                        chatPersonaID = nil
-                        hasChatPersonaOverride = false
-                        restored = [ChatMessageModel(content: currentGreeting, isUser: false, isGreeting: true)]
-                    }
-                    resetInitialMessagePositioning()
-                    messages = restored
-                    hasLoadedInitialHistory = true
-                    isManualHistoryLoad = manual
-                    refreshActiveAppearance()
-                } catch is CancellationError {
-                    // Navigation or a newer selection superseded this read.
+                    result = .success(try await reader.load(botID: requestedBotID, preferredID: preferredID,
+                                                            rememberedIdentifier: identifier, greeting: greeting))
                 } catch {
-                    guard historyLoadID == requestID else { return }
-                    hasLoadedInitialHistory = false
-                    historyLoadFailed = true
-                    notification = .error("Couldn’t load chat", message: "Please reopen this chat to try again.")
+                    result = .failure(error)
                 }
+                await finishHistoryLoad(result, requestID: requestID, manual: manual)
+            }
+        }
+
+        @MainActor
+        private func finishHistoryLoad(_ result: sending Result<ChatHistorySnapshot?, Error>, requestID: UUID, manual: Bool) {
+            guard historyLoadID == requestID else { return }
+            defer {
+                isLoadingHistory = false
+                historyLoadTask = nil
+                historyLoadID = nil
+            }
+            guard !Task.isCancelled, canAccessCurrentChat else { return }
+            do {
+                if let snapshot = try result.get() {
+                    let savedID = snapshot.id
+                    var descriptor = FetchDescriptor<ChatHistory>(predicate: #Predicate { $0.persistentModelID == savedID })
+                    descriptor.fetchLimit = 1
+                    guard let history = try modelContext.fetch(descriptor).first else {
+                        throw CocoaError(.validationMissingMandatoryProperty)
+                    }
+                    currentHistory = history
+                    applyPersonaOverride(from: history)
+                    rememberOpenedHistory(history)
+                    messages = snapshot.messages
+                } else {
+                    currentHistory = nil
+                    chatPersonaID = nil
+                    hasChatPersonaOverride = false
+                    messages = initialMessages
+                }
+                resetInitialMessagePositioning()
+                hasLoadedInitialHistory = true
+                isManualHistoryLoad = manual
+            } catch {
+                hasLoadedInitialHistory = false
+                historyLoadFailed = true
+                notification = .error("Couldn’t load chat", message: "Please reopen this chat to try again.")
             }
         }
 
@@ -99,17 +86,34 @@ extension ChatView {
         @MainActor
         @discardableResult
         func saveChatHistory() -> Bool {
+            saveChatHistory(messages: messages, createEmptyHistory: false)
+        }
+
+        @MainActor
+        @discardableResult
+        func deleteMessages(ids: Set<UUID>) -> Bool {
+            guard !ids.isEmpty, !isGenerating, !isLoadingHistory, !historyLoadFailed,
+                  canAccessCurrentChat else { return false }
+            let remaining = messages.filter { !ids.contains($0.id) }
+            guard remaining.count < messages.count,
+                  saveChatHistory(messages: remaining, createEmptyHistory: true) else { return false }
+            messages = remaining
+            return true
+        }
+
+        @MainActor
+        private func saveChatHistory(messages: [ChatMessageModel], createEmptyHistory: Bool) -> Bool {
             if isPreviewSeeded { return true }
             guard !isLoadingHistory, !historyLoadFailed else { return false }
-            savedBotModel = currentBotModel
             do {
                 currentHistory = try ChatHistoryWriter.save(
                     messages: messages,
                     history: currentHistory,
-                    bot: savedBotModel,
+                    bot: currentBotModel,
                     personaID: chatPersonaID,
                     hasPersonaOverride: hasChatPersonaOverride,
-                    context: modelContext
+                    context: modelContext,
+                    createEmptyHistory: createEmptyHistory
                 )
                 if let currentHistory {
                     rememberOpenedHistory(currentHistory)
@@ -132,9 +136,6 @@ extension ChatView {
                 return
             }
 
-            if savedBotModel == nil {
-                savedBotModel = allBots.first(where: { $0.id == botID })
-            }
             guard saveChatHistory() else { return }
 
             guard let parent = currentHistory,

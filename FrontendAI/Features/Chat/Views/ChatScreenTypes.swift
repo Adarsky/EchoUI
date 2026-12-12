@@ -18,7 +18,8 @@ struct ChatScreenModel {
 }
 
 struct ChatScreenBindings {
-    let inputText: Binding<String>
+    @Binding var inputText: String
+    @Binding var selectedMessageIDs: Set<UUID>?
 }
 
 struct ChatScreenActions {
@@ -30,12 +31,13 @@ struct ChatScreenActions {
         let regenerate: (ChatMessageModel) -> Void
         let switchVariant: (UUID, Int) -> Void
         let edit: (UUID) -> Void
-        let delete: (UUID) -> Void
+        let delete: (Set<UUID>) -> Bool
         let branch: (UUID) -> Void
     }
 
     struct Composer {
         let send: () -> Void
         let stop: () -> Void
+        var generateResponse: (() -> Void)?
     }
 }

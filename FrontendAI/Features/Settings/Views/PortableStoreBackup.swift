@@ -338,7 +338,13 @@ enum SQLiteStoreSnapshot {
         return try Data(contentsOf: destination)
     }
 
-    static func writeSnapshot(from sourceURL: URL, to destinationURL: URL, maximumByteCount: Int) throws {
+    /// Progress is delivered synchronously on the caller's executor after each copied chunk.
+    static func writeSnapshot(
+        from sourceURL: URL,
+        to destinationURL: URL,
+        maximumByteCount: Int,
+        progress: (_ remainingPages: Int, _ totalPages: Int) throws -> Void = { _, _ in }
+    ) throws {
         try Task.checkCancellation()
         // Create the destination with protection before SQLite writes any private data.
         try Data().write(to: destinationURL, options: [.atomic, .completeFileProtection])
@@ -370,6 +376,18 @@ enum SQLiteStoreSnapshot {
             }
         }
 
+        // Pin one read snapshot for the entire copy. Otherwise, commits from
+        // SwiftData's connection can restart every incremental backup step and
+        // keep a large export running forever without returning SQLITE_BUSY.
+        // WAL writers can continue while this connection holds its read transaction.
+        guard sqlite3_exec(sourceDatabase, "BEGIN", nil, nil, nil) == SQLITE_OK else {
+            throw PortableStoreBackupError.snapshotFailed(sqliteMessage(from: sourceDatabase))
+        }
+        defer {
+            if let sourceDatabase {
+                sqlite3_exec(sourceDatabase, "ROLLBACK", nil, nil, nil)
+            }
+        }
         let pageSize = try integerPragma("page_size", in: sourceDatabase)
         let pageCount = try integerPragma("page_count", in: sourceDatabase)
         guard pageSize > 0, pageCount <= Int64(maximumByteCount) / pageSize else {
@@ -409,6 +427,9 @@ enum SQLiteStoreSnapshot {
             result = sqlite3_backup_step(backup, 256)
             guard Int64(sqlite3_backup_pagecount(backup)) <= Int64(maximumByteCount) / pageSize else {
                 throw PortableStoreBackupError.storeTooLarge
+            }
+            if result == SQLITE_OK || result == SQLITE_DONE {
+                try progress(Int(sqlite3_backup_remaining(backup)), Int(sqlite3_backup_pagecount(backup)))
             }
             if result == SQLITE_BUSY || result == SQLITE_LOCKED {
                 retryCount += 1

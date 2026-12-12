@@ -10,10 +10,11 @@ enum ChatHistoryWriter {
         personaID: UUID?,
         hasPersonaOverride: Bool,
         context: ModelContext,
+        createEmptyHistory: Bool = false,
         saveContext: (ModelContext) throws -> Void = { try $0.save() }
     ) throws -> ChatHistory? {
         let persistableMessages = messages.filter(\.hasPersistableVariant)
-        guard !persistableMessages.isEmpty || history != nil else { return nil }
+        guard !persistableMessages.isEmpty || history != nil || createEmptyHistory else { return nil }
         guard let bot = history?.bot ?? bot else {
             throw CocoaError(.validationMissingMandatoryProperty)
         }

@@ -1,5 +1,18 @@
 import SwiftUI
 
+struct ChatScrollLayout: Equatable {
+    let contentHeight: CGFloat
+    let viewport: CGSize
+
+    nonisolated init(_ geometry: ScrollGeometry) {
+        contentHeight = geometry.contentSize.height
+        viewport = CGSize(width: geometry.containerSize.width,
+                          height: geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom)
+    }
+
+    var bottomOffset: CGFloat { max(0, contentHeight - viewport.height) }
+}
+
 struct ChatScrollMetrics: Equatable {
     let visibleTop: CGFloat
     let distanceToBottom: CGFloat

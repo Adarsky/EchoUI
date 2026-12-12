@@ -194,7 +194,12 @@ final class ChatSendAnimationUITests: XCTestCase {
                 XCTAssertEqual(viewport.width, expectedViewport.width, accuracy: 1, file: file, line: line)
             }
         }
-        for text in renderedTexts where text.isHittable {
+        // History now extends beneath both bars. Text wholly behind them has no
+        // valid hit point, so only inspect the unobscured part of the viewport.
+        let readableViewport = CGRect(x: viewport.minX, y: navigationFrame.maxY,
+                                      width: viewport.width,
+                                      height: max(0, composerFrame.minY - navigationFrame.maxY))
+        for text in renderedTexts where text.frame.intersects(readableViewport) && text.isHittable {
             XCTAssertGreaterThanOrEqual(text.frame.minX, window.minX + 14, file: file, line: line)
             XCTAssertLessThanOrEqual(text.frame.maxX, window.maxX - 14, file: file, line: line)
         }

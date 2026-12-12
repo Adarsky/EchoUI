@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Own keyboard avoidance in one place. SwiftUI can lose its keyboard safe area
-/// when NavigationStack restores focus after a pop on iOS 26.
+/// Isolate chat focus from NavigationStack's focus restoration after a pop.
 struct ChatKeyboardHost<Content: View>: UIViewControllerRepresentable {
     let content: Content
 

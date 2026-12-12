@@ -21,34 +21,12 @@ extension ChatView {
             saveChatHistory()
         }
 
+        @MainActor
         func sendMessage() {
-            guard generationTask == nil, !isGenerating, !isLoadingHistory, !historyLoadFailed, canAccessCurrentChat else { return }
-            guard let server = apiManager.selectedServer else {
-                showMissingAPIAlert = true; return
-            }
-            if server.migrateAPIKeyToKeychainIfNeeded() {
-                try? modelContext.save()
-            }
-            guard !inputText.isEmpty else { return }
-            let submittedText = inputText
-            let config = ServerConfig(
-                type: server.type,
-                baseURL: server.baseURL,
-                selectedModel: CharacterGenerationSettings.resolvedModel(
-                    for: currentBotModel,
-                    server: server
-                ),
-                apiKey: server.apiKey,
-                allowInsecureTLS: server.allowInsecureTLS,
-                customCACertificateData: server.customCACertificateData,
-                thinkingEffort: CharacterGenerationSettings.resolvedThinkingEffort(
-                    for: currentBotModel,
-                    botID: botID,
-                    server: server
-                )
-            )
+            guard !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let config = prepareGeneration() else { return }
 
-            let userMessage = ChatMessageModel(content: submittedText, isUser: true, animatesSend: true)
+            let userMessage = ChatMessageModel(content: inputText, isUser: true, animatesSend: true)
             withTransaction(.init(animation: nil)) { messages.append(userMessage) }
             guard saveChatHistory() else {
                 messages.removeAll { $0.id == userMessage.id }
@@ -57,38 +35,50 @@ extension ChatView {
             }
             inputText = ""
             clearSavedDraft()
+            appendAssistantResponse(using: config)
+        }
 
+        @MainActor
+        func generateResponseToLastMessage() {
+            guard messages.last?.isUser == true,
+                  inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let config = prepareGeneration() else { return }
+            appendAssistantResponse(using: config)
+        }
+
+        @MainActor
+        private func appendAssistantResponse(using config: ServerConfig) {
             let payload = buildPayload(dummyUser: true)
-            let replyID = UUID()
-            let placeholder = ChatMessageModel(id: replyID, content: "", isUser: false)
-            placeholder.setStreaming(true)
-            messages.append(placeholder)
-            streamingReply = placeholder
-            isThinking = false
-            isGenerating = true
-            let generationID = UUID()
-            activeGenerationID = generationID
-
-            generationTask = Task {
-                await streamReply(
-                    payload: payload,
-                    config: config,
-                    replyID: replyID,
-                    generationID: generationID
-                )
-            }
+            let reply = ChatMessageModel(content: "", isUser: false)
+            messages.append(reply)
+            startGeneration(for: reply, payload: payload, config: config)
         }
 
         @MainActor
         func regenerateMessage(for message: ChatMessageModel) {
-            guard generationTask == nil, !isGenerating, !isLoadingHistory, !historyLoadFailed, canAccessCurrentChat, !message.isGreeting else { return }
+            guard !message.isUser, !message.isGreeting,
+                  let index = messages.firstIndex(where: { $0.id == message.id }),
+                  let config = prepareGeneration() else { return }
+
+            let payload = buildPayload(upTo: index, dummyUser: true)
+            let reply = messages[index]
+            reply.touchTimestamp()
+            reply.addNewVariant()
+            startGeneration(for: reply, payload: payload, config: config)
+        }
+
+        @MainActor
+        private func prepareGeneration() -> ServerConfig? {
+            guard generationTask == nil, !isGenerating, !isLoadingHistory, !historyLoadFailed,
+                  selectedMessageIDs == nil, canAccessCurrentChat else { return nil }
             guard let server = apiManager.selectedServer else {
-                showMissingAPIAlert = true; return
+                showMissingAPIAlert = true
+                return nil
             }
             if server.migrateAPIKeyToKeychainIfNeeded() {
                 try? modelContext.save()
             }
-            let config = ServerConfig(
+            return ServerConfig(
                 type: server.type,
                 baseURL: server.baseURL,
                 selectedModel: CharacterGenerationSettings.resolvedModel(
@@ -104,20 +94,17 @@ extension ChatView {
                     server: server
                 )
             )
-            guard let index = messages.firstIndex(where: { $0.id == message.id }) else { return }
+        }
 
-            let replyID = message.id
-            let payload = buildPayload(upTo: index, dummyUser: true)
-
-            messages[index].touchTimestamp()
-            messages[index].addNewVariant()
-            messages[index].setStreaming(true)
+        @MainActor
+        private func startGeneration(for reply: ChatMessageModel, payload: [ChatPayloadMessage], config: ServerConfig) {
+            reply.setStreaming(true)
+            streamingReply = reply
             isThinking = false
             isGenerating = true
-            streamingReply = messages[index]
             let generationID = UUID()
             activeGenerationID = generationID
-
+            let replyID = reply.id
             generationTask = Task {
                 await streamReply(
                     payload: payload,

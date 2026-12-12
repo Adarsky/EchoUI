@@ -29,22 +29,25 @@ extension ChatView {
 
     private var chatScreenBindings: ChatScreenBindings {
         ChatScreenBindings(
-            inputText: $inputText
+            inputText: $inputText,
+            selectedMessageIDs: $selectedMessageIDs
         )
     }
 
     private var chatScreenActions: ChatScreenActions {
-        ChatScreenActions(
+        let generateResponse: (() -> Void)? = messages.last?.isUser == true ? { generateResponseToLastMessage() } : nil
+        return ChatScreenActions(
             messages: ChatScreenActions.Messages(
                 regenerate: regenerateMessage,
                 switchVariant: switchVariant,
                 edit: { _ in saveChatHistory() },
-                delete: deleteMessage,
+                delete: deleteMessages,
                 branch: branchChat
             ),
             composer: ChatScreenActions.Composer(
                 send: sendMessage,
-                stop: stopGeneration
+                stop: stopGeneration,
+                generateResponse: generateResponse
             ),
             openParentChat: openParentChat
         )
@@ -71,38 +74,9 @@ extension ChatView {
         isPositioningInitialMessages = false
     }
 
-    @ViewBuilder
     var chatBackground: some View {
-        GeometryReader { geo in
-            if let chatWallpaperImage {
-                Image(uiImage: chatWallpaperImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .blur(radius: clampedChatWallpaperBlurRadius)
-                    .clipped()
-                    .overlay(
-                        Color.black.opacity(activeChatAppearance.clampedWallpaperTintOpacity)
-                            .frame(width: geo.size.width, height: geo.size.height)
-                    )
-            } else {
-                Color(.systemBackground)
-                    .frame(width: geo.size.width, height: geo.size.height)
-            }
-        }
-        .ignoresSafeArea()
-        .ignoresSafeArea(.keyboard, edges: .bottom)
-        .allowsHitTesting(false)
-    }
-
-    var clampedChatWallpaperBlurRadius: CGFloat {
-        guard activeChatAppearance.wallpaperBlurEnabled else { return 0 }
-        return CGFloat(activeChatAppearance.clampedWallpaperBlurRadius)
-    }
-
-    @MainActor
-    func migrateLegacyWallpaperIfNeeded() {
-        ChatAppearanceStore.migrateLegacyWallpaperIfNeeded()
+        ChatWallpaperBackground(appearance: activeChatAppearance, revision: chatAppearanceRevision)
+            .id(activeChatAppearance.wallpaperPath)
     }
 
     var currentChatAppearanceID: String? {
@@ -155,12 +129,6 @@ extension ChatView {
             botID: botID,
             chatID: currentChatAppearanceID
         )
-        refreshWallpaperImage()
-    }
-
-    @MainActor
-    func refreshWallpaperImage() {
-        chatWallpaperImage = ChatWallpaperStore.loadImage(from: activeChatAppearance.wallpaperPath)
     }
 
     // MARK: - Header helpers
@@ -179,12 +147,10 @@ extension ChatView {
         }
         guard saveChatHistory() else { return }
         resetInitialMessagePositioning()
-        messages.removeAll()
+        messages = initialMessages
         currentHistory = nil
         chatPersonaID = persona?.id
         self.hasChatPersonaOverride = hasPersonaOverride
-        messages.append(ChatMessageModel(content: currentGreeting, isUser: false, isGreeting: true))
-        refreshActiveAppearance()
         notification = .newChat
     }
 
@@ -202,11 +168,33 @@ extension ChatView {
         saveChatHistory()
     }
 
-    func deleteMessage(id: UUID) {
-        guard !isGenerating else { return }
-        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
+}
 
-        messages.remove(at: index)
-        saveChatHistory()
+private struct ChatWallpaperBackground: View {
+    let appearance: ChatAppearanceSnapshot
+    let revision: Int
+    @State private var image: UIImage?
+
+    var body: some View {
+        GeometryReader { geo in
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .blur(radius: appearance.wallpaperBlurEnabled ? appearance.clampedWallpaperBlurRadius : 0)
+                    .clipped()
+                    .overlay(Color.black.opacity(appearance.clampedWallpaperTintOpacity))
+            } else {
+                Color(.systemBackground)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .task(id: revision) {
+            let loaded = await ChatWallpaperStore.loadImageForDisplay(from: appearance.wallpaperPath)
+            guard !Task.isCancelled else { return }
+            image = loaded
+        }
     }
 }

@@ -95,6 +95,43 @@ struct FrontendAITests {
         #expect(decoded.botMessageBubbleCornerRadius == ChatAppearanceDefaults.botMessageBubbleCornerRadius)
     }
 
+    @Test func fullWidthLayoutRequiresTheRolesOwnWidthAndPreference() throws {
+        let suiteName = "FrontendAITests.fullWidth.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var appearance = ChatAppearanceSnapshot.defaultValue
+        appearance.userMessageBubbleWidthRatio = 1
+        appearance.botMessageBubbleWidthRatio = 1
+        appearance.botMessageFullWidth = true
+        appearance.writeToGlobal(defaults: defaults)
+        var restored = ChatAppearanceSnapshot.global(defaults: defaults)
+        #expect(!restored.usesFullWidthLayout(isUser: true))
+        #expect(restored.usesFullWidthLayout(isUser: false))
+
+        restored.userMessageFullWidth = true
+        restored.botMessageBubbleWidthRatio = 0.99
+        #expect(restored.usesFullWidthLayout(isUser: true))
+        #expect(!restored.usesFullWidthLayout(isUser: false))
+        restored.botMessageBubbleWidthRatio = 1
+        #expect(restored.usesFullWidthLayout(isUser: false))
+    }
+
+    @Test func legacyFullWidthBubblesRetainTheirOriginalLayout() throws {
+        var appearance = ChatAppearanceSnapshot.defaultValue
+        appearance.userMessageBubbleWidthRatio = 1
+        appearance.botMessageBubbleWidthRatio = 1
+        appearance.botBubbleTransparent = true
+        var payload = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(appearance)) as? [String: Any])
+        payload.removeValue(forKey: "userMessageFullWidth")
+        payload.removeValue(forKey: "botMessageFullWidth")
+
+        let restored = try JSONDecoder().decode(ChatAppearanceSnapshot.self, from: JSONSerialization.data(withJSONObject: payload))
+        #expect(restored == appearance)
+        #expect(!restored.usesFullWidthLayout(isUser: true))
+        #expect(!restored.usesFullWidthLayout(isUser: false))
+    }
+
     @Test func officialOpenAIEndpointForcesHTTPSAndNormalizesV1() {
         let normalized = APIType.openai.normalizedBaseURL("http://api.openai.com/v1")
 

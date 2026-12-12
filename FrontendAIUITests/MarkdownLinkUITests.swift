@@ -36,6 +36,23 @@ final class MarkdownLinkUITests: XCTestCase {
     }
 
     @MainActor
+    func testHoldingLinkInChatReplyShowsLinkActions() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--streaming-chat-ui-testing"]
+        app.launch()
+        app.buttons["streaming.send"].tap()
+        let link = app.scrollViews["chat.messages"].links["the site"]
+        XCTAssertTrue(link.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["Stop generating"].waitForNonExistence(timeout: 10))
+        link.press(forDuration: 1.2)
+
+        XCTAssertTrue(app.staticTexts["https://example.com"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Copy"].isHittable)
+        XCTAssertFalse(app.collectionViews.buttons["Edit"].exists)
+        XCTAssertFalse(app.alerts["Open external link?"].exists)
+    }
+
+    @MainActor
     private func launchLinks() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--markdown-ui-testing", "--markdown-links-ui-testing"]

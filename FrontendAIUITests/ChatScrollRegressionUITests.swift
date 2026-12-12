@@ -2,6 +2,82 @@ import XCTest
 
 final class ChatScrollRegressionUITests: XCTestCase {
     @MainActor
+    func testFocusedSendKeepsLatestReplyAboveComposerThroughThinkingAndCompletion() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--branching-chat-ui-testing", "--chat-reopened-story", "--chat-pending-reply"]
+        app.launch()
+        app.buttons["Open chat"].tap()
+        let scroll = app.scrollViews["chat.messages"]
+        let input = app.descendants(matching: .any).matching(identifier: "chat.input").firstMatch
+        let composer = app.descendants(matching: .any).matching(identifier: "chat.composer").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        input.typeText("Test message")
+        let composerTop = composer.frame.minY
+        app.buttons["Send message"].tap()
+
+        let thinking = scroll.buttons["chat.thinking"]
+        XCTAssertTrue(thinking.waitForExistence(timeout: 5))
+        XCTAssertTrue(thinking.isHittable)
+        // Allow for the short answer arriving while the accessibility tree is being queried.
+        XCTAssertTrue((0...128).contains(composerTop - thinking.frame.maxY),
+                      "The thinking row jumped away from the bottom of the conversation")
+        let sent = scroll.staticTexts["Test message"]
+        XCTAssertTrue(sent.isHittable)
+        let reply = scroll.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "The river is clear.")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 6))
+        XCTAssertTrue(reply.isHittable)
+        XCTAssertTrue((0...100).contains(composerTop - reply.frame.maxY),
+                      "The streaming reply must stay above the focused composer")
+
+        XCTAssertTrue(app.buttons["Stop generating"].waitForNonExistence(timeout: 10))
+        let controls = scroll.buttons.matching(identifier: "Regenerate response")
+        guard let lastControl = controls.allElementsBoundByIndex.last else { return XCTFail("Missing completed reply actions") }
+        XCTAssertTrue(lastControl.isHittable)
+        XCTAssertGreaterThanOrEqual(lastControl.frame.minY, reply.frame.maxY)
+        XCTAssertTrue((0...32).contains(composerTop - lastControl.frame.maxY))
+        XCTAssertEqual(composer.frame.minY, composerTop, accuracy: 1)
+        XCTAssertTrue(sent.isHittable)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+    }
+
+    @MainActor
+    func testReopenedConversationEndsJustAboveComposer() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["--branching-chat-ui-testing", "--chat-reopened-story", "--chat-long-history"]
+        app.launch()
+        app.buttons["Open chat"].tap()
+        let input = app.descendants(matching: .any).matching(identifier: "chat.input").firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        app.navigationBars.buttons["Back"].tap()
+        app.buttons["Open chat"].tap()
+        let composer = app.descendants(matching: .any).matching(identifier: "chat.composer").firstMatch
+        let reply = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "I’m glad")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        let buttons = app.scrollViews["chat.messages"].buttons.matching(identifier: "Regenerate response")
+        let lastButton = buttons.allElementsBoundByIndex.last
+        guard let lastButton else { return XCTFail("Expected the final reply’s actions") }
+        XCTAssertTrue(lastButton.isHittable)
+        let gap = composer.frame.minY - lastButton.frame.maxY
+        attach(app, "Reopened conversation")
+        XCTAssertGreaterThanOrEqual(gap, 0)
+        XCTAssertLessThan(gap, 32, "The last reply should rest immediately above the composer")
+        app.scrollViews["chat.messages"].swipeUp()
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(lastButton.isHittable, "The latest reply must remain visible as the keyboard opens")
+        XCTAssertTrue((0...32).contains(composer.frame.minY - lastButton.frame.maxY))
+        XCTAssertFalse(app.buttons["chat.scroll-to-bottom"].exists)
+    }
+
+    @MainActor
     func testMultilineComposerCollapsesAfterSending() {
         let app = launch(["--chat-long-draft"])
         let input = app.descendants(matching: .any).matching(identifier: "chat.input").firstMatch
@@ -53,6 +129,10 @@ final class ChatScrollRegressionUITests: XCTestCase {
         scrollButton.tap()
         XCTAssertTrue(app.buttons["chat.thinking"].isHittable)
         XCTAssertTrue(scrollButton.waitForNonExistence(timeout: 5))
+        app.buttons["streaming.reply"].tap()
+        let reply = streamingReply(in: scroll)
+        XCTAssertTrue(reply.isHittable)
+        XCTAssertTrue((14...80).contains(composer.frame.minY - reply.frame.maxY))
     }
 
     @MainActor
@@ -78,12 +158,52 @@ final class ChatScrollRegressionUITests: XCTestCase {
     }
 
     @MainActor
+    func testFollowingAGrowingReplyKeepsClearanceAboveTheComposer() {
+        let app = launch(["--chat-long-history"])
+        let scroll = app.scrollViews["chat.messages"]
+        let composer = app.descendants(matching: .any).matching(identifier: "chat.composer").firstMatch
+        let text = streamingReply(in: scroll)
+        app.buttons["Send message"].tap()
+        let append = app.buttons["streaming.reply"]
+        append.tap()
+        XCTAssertTrue(text.isHittable)
+        let firstHeight = text.frame.height
+        let gap = composer.frame.minY - text.frame.maxY
+        XCTAssertTrue((14...80).contains(gap))
+
+        append.tap()
+        append.tap()
+        XCTAssertGreaterThan(text.frame.height, firstHeight)
+        XCTAssertEqual(composer.frame.minY - text.frame.maxY, gap, accuracy: 3)
+        XCTAssertFalse(app.buttons["chat.scroll-to-bottom"].exists)
+        app.buttons["streaming.finish"].tap()
+        guard let lastControl = scroll.buttons.matching(identifier: "Regenerate response").allElementsBoundByIndex.last
+        else { return XCTFail("Missing completed reply actions") }
+        XCTAssertTrue((0...32).contains(composer.frame.minY - lastControl.frame.maxY))
+    }
+
+    @MainActor
     func testRegeneratingTallReplyKeepsNewReplyVisible() {
         let app = launch(["--chat-tall-reply"])
+        let scroll = app.scrollViews["chat.messages"]
+        let composer = app.descendants(matching: .any).matching(identifier: "chat.composer").firstMatch
+        let prompt = scroll.staticTexts["Tell me a story."]
         app.buttons["Regenerate response"].tap()
+        let typing = scroll.descendants(matching: .any).matching(identifier: "chat.typing").firstMatch
+        XCTAssertTrue(typing.waitForExistence(timeout: 5))
+        let composerTop = composer.frame.minY
+        XCTAssertTrue(prompt.isHittable)
+        XCTAssertLessThan(prompt.frame.maxY, typing.frame.minY)
+        XCTAssertTrue((14...80).contains(composerTop - typing.frame.maxY))
         app.buttons["streaming.think"].tap()
-        XCTAssertTrue(app.buttons["chat.thinking"].isHittable, "Regeneration must not leave the viewport below the shorter reply")
+        let thinking = scroll.buttons["chat.thinking"]
+        XCTAssertTrue(thinking.isHittable)
+        XCTAssertLessThan(prompt.frame.maxY, thinking.frame.minY)
+        XCTAssertLessThan(thinking.frame.maxY, composerTop)
         app.buttons["streaming.reply"].tap()
+        let text = streamingReply(in: scroll)
+        XCTAssertTrue(text.isHittable)
+        XCTAssertTrue((14...80).contains(composerTop - text.frame.maxY))
         app.buttons["streaming.finish"].tap()
         XCTAssertTrue(app.buttons["Regenerate response"].isHittable)
         attach(app, "Tall response replaced by visible short reply")
@@ -104,7 +224,35 @@ final class ChatScrollRegressionUITests: XCTestCase {
         app.buttons["chat.scroll-to-bottom"].tap()
         XCTAssertTrue(app.buttons["Next response"].isHittable)
         app.buttons["Next response"].tap()
+        attach(app, "Short alternative after returning to the latest response")
         XCTAssertTrue(app.staticTexts["A short alternative response."].isHittable)
+    }
+
+    @MainActor
+    func testSwitchingAnEarlierResponseKeepsTheReadingPosition() {
+        let app = launch(["--chat-reply-in-history"])
+        let scroll = app.scrollViews["chat.messages"]
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        let start = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        let end = start.withOffset(CGVector(dx: 0, dy: 240))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        XCTAssertTrue(app.buttons["chat.scroll-to-bottom"].exists)
+        let prompt = scroll.staticTexts["Which route should I take?"]
+        let shortReply = scroll.staticTexts["The concise answer."]
+        let expandedReply = scroll.staticTexts["The expanded answer."]
+        XCTAssertTrue(shortReply.waitForExistence(timeout: 5))
+        XCTAssertTrue(prompt.isHittable)
+        let readingY = prompt.frame.minY
+
+        scroll.buttons["Next response"].tap()
+        XCTAssertTrue(expandedReply.isHittable)
+        XCTAssertTrue(prompt.isHittable)
+        XCTAssertEqual(prompt.frame.minY, readingY, accuracy: 3)
+
+        scroll.buttons["Previous response"].tap()
+        XCTAssertTrue(shortReply.isHittable)
+        XCTAssertTrue(prompt.isHittable)
+        XCTAssertEqual(prompt.frame.minY, readingY, accuracy: 3)
     }
 
     @MainActor
@@ -135,25 +283,33 @@ final class ChatScrollRegressionUITests: XCTestCase {
     private func assertMessageAlignment(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let scroll = app.scrollViews["chat.messages"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 5), file: file, line: line)
-        let viewport = scroll.frame
+        let rowBounds = scroll.frame.insetBy(dx: 8, dy: 0)
         let visibleText = scroll.staticTexts.allElementsBoundByIndex.filter { $0.isHittable }
         XCTAssertFalse(visibleText.isEmpty, file: file, line: line)
         for text in visibleText {
-            XCTAssertGreaterThanOrEqual(text.frame.minX, viewport.minX + 15 - 1, file: file, line: line)
-            XCTAssertLessThanOrEqual(text.frame.maxX, viewport.maxX - 15 + 1, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(text.frame.minX, rowBounds.minX - 1, file: file, line: line)
+            XCTAssertLessThanOrEqual(text.frame.maxX, rowBounds.maxX + 1, file: file, line: line)
         }
         let greeting = app.staticTexts["Welcome to the chat."]
         if greeting.isHittable {
-            XCTAssertEqual(greeting.frame.minX, viewport.minX + 27, accuracy: 1, file: file, line: line)
+            XCTAssertEqual(greeting.frame.minX, rowBounds.minX + 12, accuracy: 1, file: file, line: line)
         }
         let retry = app.buttons["Try Again"]
         if retry.isHittable {
-            XCTAssertGreaterThanOrEqual(retry.frame.minX, viewport.minX + 31 - 1, file: file, line: line)
+            XCTAssertGreaterThanOrEqual(retry.frame.minX, rowBounds.minX + 16 - 1, file: file, line: line)
         }
     }
 
     @MainActor
+    private func streamingReply(in scroll: XCUIElement) -> XCUIElement {
+        scroll.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "A formatted", "A formatted")
+        ).firstMatch
+    }
+
+    @MainActor
     private func launch(_ flags: [String]) -> XCUIApplication {
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = ["--streaming-chat-ui-testing", "--chat-controls-ui-testing"] + flags
         app.launch()
