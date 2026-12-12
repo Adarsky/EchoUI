@@ -2,10 +2,6 @@ import Foundation
 import SwiftData
 
 extension ChatView {
-        private var lastOpenedHistoryDefaultsKey: String {
-            "lastOpenedChatHistory.\(botID.uuidString.lowercased())"
-        }
-
         // MARK: - History (load/save)
         func loadHistory() {
             beginHistoryLoad(preferredID: nil, manual: false)
@@ -20,7 +16,7 @@ extension ChatView {
             isLoadingHistory = true
             historyLoadFailed = false
             let container = modelContext.container
-            let identifier = UserDefaults.standard.string(forKey: lastOpenedHistoryDefaultsKey)
+            let identifier = UserDefaults.standard.string(forKey: ChatHistoryReader.selectionKey(for: botID))
             let requestedBotID = botID
             let greeting = bot.greeting
             // Start the read while the main actor lays out the destination.
@@ -48,15 +44,10 @@ extension ChatView {
             guard !Task.isCancelled, canAccessCurrentChat else { return }
             do {
                 if let snapshot = try result.get() {
-                    let savedID = snapshot.id
-                    var descriptor = FetchDescriptor<ChatHistory>(predicate: #Predicate { $0.persistentModelID == savedID })
-                    descriptor.fetchLimit = 1
-                    guard let history = try modelContext.fetch(descriptor).first else {
-                        throw CocoaError(.validationMissingMandatoryProperty)
-                    }
+                    let history = try snapshot.history(for: botID, in: modelContext)
                     currentHistory = history
                     applyPersonaOverride(from: history)
-                    rememberOpenedHistory(history)
+                    ChatHistoryReader.remember(history)
                     messages = snapshot.messages
                 } else {
                     currentHistory = nil
@@ -116,7 +107,7 @@ extension ChatView {
                     createEmptyHistory: createEmptyHistory
                 )
                 if let currentHistory {
-                    rememberOpenedHistory(currentHistory)
+                    ChatHistoryReader.remember(currentHistory)
                 }
                 return true
             } catch {
@@ -189,10 +180,6 @@ extension ChatView {
         func loadSelectedHistory(_ history: ChatHistory) {
             guard !isGenerating, history.botID == botID, canAccessCurrentChat else { return }
             beginHistoryLoad(preferredID: history.persistentModelID, manual: true)
-        }
-
-        private func rememberOpenedHistory(_ history: ChatHistory) {
-            UserDefaults.standard.set(history.ensureHistoryID().uuidString, forKey: lastOpenedHistoryDefaultsKey)
         }
 
         @MainActor

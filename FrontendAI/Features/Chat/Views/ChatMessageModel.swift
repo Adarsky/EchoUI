@@ -315,6 +315,24 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         return !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    static func initialMessages(greeting: String) -> [ChatMessageModel] {
+        let text = CharacterTextFormatting.normalized(greeting)
+        guard !text.isEmpty else { return [] }
+        let message = ChatMessageModel(content: text, isUser: false, isGreeting: true)
+        return message.isDiscardableEmptyAssistantPlaceholder ? [] : [message]
+    }
+
+    // Share the parsed variant values, never live edits or view observers, across openings.
+    init(restoring saved: ChatMessageModel) {
+        id = saved.id
+        isUser = saved.isUser
+        isGreeting = saved.isGreeting
+        timestamp = saved.timestamp
+        sendAnimationPending = false
+        variants = saved.variants
+        currentIndex = saved.currentIndex
+    }
+
     init(
         id: UUID = UUID(),
         content: String,

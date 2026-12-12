@@ -7,6 +7,9 @@ struct MainPage: View {
     @State private var showSheetSettings = false
     @State private var showAPIManagerSheet = false
     @State private var chatNavigationPath: [MainPageRoute] = []
+    @State private var openingBotID: UUID?
+    @State private var chatHistoryCache = ChatHistoryCache()
+    @State private var showsChatOpenError = false
     @State private var botForFolderAssignment: BotModel?
     @State private var draftsByBotID: [UUID: String] = [:]
     @State private var isArchiveRevealed = false
@@ -155,6 +158,18 @@ struct MainPage: View {
                     MainPageDestinationView(route: route, bots: bots, openChat: openChat)
                 }
         }
+        .overlay {
+            if let openingBotID {
+                ChatLoadingIndicator()
+                    .task { await prepareChat(openingBotID) }
+                    .id(openingBotID)
+            }
+        }
+        .alert("Couldn’t Load Chat", isPresented: $showsChatOpenError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Your saved conversation has not been changed. Tap the chat to try again.")
+        }
         .sheet(isPresented: $showSheetSettings) {
             SettingsSheetView(
                 isPresented: $showSheetSettings,
@@ -211,14 +226,20 @@ struct MainPage: View {
             }
         }
         .onChange(of: selectedChatFolderID) { _, folderID in
+            openingBotID = nil
             isArchiveRevealed = false
             if !isPrivateFolderID(folderID) {
                 privateChatAccess.lock()
             }
         }
         .environment(privateChatAccess)
+        .onChange(of: privateChatAccess.isUnlocked) { _, unlocked in
+            if !unlocked { chatHistoryCache = ChatHistoryCache() }
+        }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .background else { return }
+            openingBotID = nil
+            chatHistoryCache = ChatHistoryCache()
             let hadPrivateAccess = privateChatAccess.isUnlocked || privateChatAccess.isAuthenticating
             privateChatAccess.lock()
             if hadPrivateAccess {
@@ -230,6 +251,7 @@ struct MainPage: View {
             }
         }
         .onChange(of: chatNavigationPath) { _, path in
+            openingBotID = nil
             if path.isEmpty {
                 refreshDrafts()
             }
@@ -260,7 +282,31 @@ struct MainPage: View {
     }
 
     private func openChat(_ botID: UUID) {
-        chatNavigationPath.append(.chat(botID: botID))
+        openingBotID = botID
+    }
+
+    private func prepareChat(_ botID: UUID) async {
+        defer {
+            if openingBotID == botID, !Task.isCancelled { openingBotID = nil }
+        }
+        guard let bot = bots.first(where: { $0.id == botID }), canOpenChat(botID) else { return }
+        let wasArchived = bot.isArchived
+        do {
+            let chat = try await PreparedChat(bot: bot, histories: chatHistories, context: modelContext,
+                                              cache: chatHistoryCache)
+            guard !Task.isCancelled, openingBotID == botID, bot.modelContext === modelContext,
+                  bot.isArchived == wasArchived, canOpenChat(botID) else { return }
+            if let history = chat.history { ChatHistoryReader.remember(history) }
+            chatNavigationPath.append(.chat(chat))
+        } catch {
+            guard !Task.isCancelled, openingBotID == botID else { return }
+            showsChatOpenError = true
+        }
+    }
+
+    private func canOpenChat(_ botID: UUID) -> Bool {
+        !showSheetSettings && !showAPIManagerSheet && botForFolderAssignment == nil && !showDeleteAlert &&
+            PrivateChatVisibility.canAccess(botID: botID, folders: chatFolders, isUnlocked: privateChatAccess.isUnlocked)
     }
 
     private func openArchive() {

@@ -649,6 +649,12 @@ enum ChatAppearanceStore {
 }
 
 enum ChatWallpaperStore {
+    private static let displayImages: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 2
+        return cache
+    }()
+
     private static let directoryName = "ChatAppearance"
     private static let wallpapersDirectoryName = "Wallpapers"
     private static let legacyFileName = "chat_wallpaper.jpg"
@@ -681,13 +687,21 @@ enum ChatWallpaperStore {
         return UIImage(contentsOfFile: resolvedPath)
     }
 
+    static func cachedImage(for path: String) -> UIImage? {
+        displayImages.object(forKey: path as NSString)
+    }
+
     @concurrent
     static func loadImageForDisplay(from path: String) async -> UIImage? {
+        if let cached = cachedImage(for: path) { return cached }
         guard !Task.isCancelled, let image = loadImage(from: path), !Task.isCancelled else { return nil }
-        return image.preparingForDisplay() ?? image
+        let prepared = image.preparingForDisplay() ?? image
+        if !Task.isCancelled { displayImages.setObject(prepared, forKey: path as NSString) }
+        return prepared
     }
 
     static func removeWallpaper(at path: String) {
+        displayImages.removeObject(forKey: path as NSString)
         let fm = FileManager.default
 
         guard let resolvedPath = resolvePathReference(path) else { return }

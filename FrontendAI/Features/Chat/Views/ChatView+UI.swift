@@ -175,6 +175,12 @@ private struct ChatWallpaperBackground: View {
     let revision: Int
     @State private var image: UIImage?
 
+    init(appearance: ChatAppearanceSnapshot, revision: Int) {
+        self.appearance = appearance
+        self.revision = revision
+        _image = State(initialValue: ChatWallpaperStore.cachedImage(for: appearance.wallpaperPath))
+    }
+
     var body: some View {
         GeometryReader { geo in
             if let image {

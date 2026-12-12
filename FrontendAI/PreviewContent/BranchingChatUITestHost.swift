@@ -76,11 +76,17 @@ struct BranchingChatUITestHost: View {
     }()
 
     var body: some View {
-        NavigationStack {
-            if ProcessInfo.processInfo.arguments.contains("--chat-reopened-story") {
-                NavigationLink("Open chat") { ChatView(bot: Self.fixture.bot) }
+        Group {
+            if ProcessInfo.processInfo.arguments.contains("--chat-from-home") {
+                MainPage()
             } else {
-                ChatView(bot: Self.fixture.bot)
+                NavigationStack {
+                    if ProcessInfo.processInfo.arguments.contains("--chat-reopened-story") {
+                        NavigationLink("Open chat") { ChatView(bot: Self.fixture.bot) }
+                    } else {
+                        ChatView(bot: Self.fixture.bot)
+                    }
+                }
             }
         }
         .modelContainer(Self.fixture.container)

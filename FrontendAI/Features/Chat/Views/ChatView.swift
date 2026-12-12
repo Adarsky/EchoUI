@@ -53,11 +53,19 @@ struct ChatView: View {
     @State var hasPositionedInitialMessages = false
     @State var isPositioningInitialMessages = false
 
-    init(bot: BotModel) {
+    init(bot: BotModel, prepared: PreparedChat? = nil) {
         self.bot = bot.asBot()
         self.botID = bot.id
         self.currentBotModel = bot
         self.isPreviewSeeded = false
+        if let prepared, prepared.botID == bot.id {
+            _messages = State(initialValue: prepared.messages)
+            _currentHistory = State(initialValue: prepared.history)
+            _chatPersonaID = State(initialValue: prepared.personaID)
+            _hasChatPersonaOverride = State(initialValue: prepared.hasPersonaOverride)
+            _activeChatAppearance = State(initialValue: prepared.appearance)
+            _hasLoadedInitialHistory = State(initialValue: true)
+        }
     }
 
     init(bot: Bot, previewMessages: [ChatMessageModel]) {
@@ -81,9 +89,7 @@ struct ChatView: View {
     }
 
     var initialMessages: [ChatMessageModel] {
-        guard !currentGreeting.isEmpty else { return [] }
-        let greeting = ChatMessageModel(content: currentGreeting, isUser: false, isGreeting: true)
-        return greeting.isDiscardableEmptyAssistantPlaceholder ? [] : [greeting]
+        ChatMessageModel.initialMessages(greeting: bot.greeting)
     }
 
     var currentPersona: PersonaModel? {
@@ -153,12 +159,14 @@ struct ChatView: View {
             }
         }
         .onAppear {
+            if !hasLoadedInitialHistory {
+                ChatAppearanceStore.migrateLegacyWallpaperIfNeeded()
+            }
+            refreshActiveAppearance()
             if !hasLoadedInitialHistory && !isLoadingHistory && !isManualHistoryLoad && !isPreviewSeeded {
                 hasLoadedInitialHistory = true
                 loadHistory()
             }
-            ChatAppearanceStore.migrateLegacyWallpaperIfNeeded()
-            refreshActiveAppearance()
             restoreDraftIfNeeded()
         }
         .onChange(of: chatAppearanceRevision) { _, _ in
@@ -184,7 +192,7 @@ struct ChatView: View {
         }
         .disabled(isLoadingHistory || historyLoadFailed)
         .overlay {
-            if isLoadingHistory { ProgressView("Loading conversation…") }
+            if isLoadingHistory { ChatLoadingIndicator().id(historyLoadID) }
             if historyLoadFailed {
                 ContentUnavailableView {
                     Label("Couldn’t Load Chat", systemImage: "exclamationmark.triangle")

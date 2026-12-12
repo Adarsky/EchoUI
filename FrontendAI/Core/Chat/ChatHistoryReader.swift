@@ -3,12 +3,35 @@ import SwiftData
 
 struct ChatHistorySnapshot {
     let id: PersistentIdentifier
+    let date: Date
     let messages: [ChatMessageModel]
+
+    @MainActor
+    func history(for botID: UUID, in context: ModelContext) throws -> ChatHistory {
+        let savedID = id
+        var descriptor = FetchDescriptor<ChatHistory>(predicate: #Predicate {
+            $0.persistentModelID == savedID && $0.botID == botID
+        })
+        descriptor.fetchLimit = 1
+        guard let history = try context.fetch(descriptor).first, history.date == date else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        return history
+    }
 }
 
 /// Created off the main actor. Only the freshly restored messages leave the reader.
 @ModelActor
 actor ChatHistoryReader {
+    static func selectionKey(for botID: UUID) -> String {
+        "lastOpenedChatHistory.\(botID.uuidString.lowercased())"
+    }
+
+    @MainActor
+    static func remember(_ history: ChatHistory) {
+        UserDefaults.standard.set(history.ensureHistoryID().uuidString, forKey: selectionKey(for: history.botID))
+    }
+
     func load(botID: UUID, preferredID: PersistentIdentifier?, rememberedIdentifier: String?,
               greeting: String) throws -> sending ChatHistorySnapshot? {
         try Task.checkCancellation()
@@ -45,7 +68,7 @@ actor ChatHistoryReader {
             let message = Self.restore(item.entity, historyDate: historyDate, isFirst: offset == 0, greeting: greeting)
             if !message.isDiscardableEmptyAssistantPlaceholder { messages.append(message) }
         }
-        return ChatHistorySnapshot(id: history.persistentModelID, messages: messages)
+        return ChatHistorySnapshot(id: history.persistentModelID, date: historyDate, messages: messages)
     }
 
     private func firstHistory(matching predicate: Predicate<ChatHistory>,

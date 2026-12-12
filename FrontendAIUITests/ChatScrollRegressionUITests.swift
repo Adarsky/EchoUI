@@ -49,17 +49,22 @@ final class ChatScrollRegressionUITests: XCTestCase {
     func testReopenedConversationEndsJustAboveComposer() {
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
-        app.launchArguments = ["--branching-chat-ui-testing", "--chat-reopened-story", "--chat-long-history"]
+        app.launchArguments = ["--branching-chat-ui-testing", "--chat-reopened-story", "--chat-long-history",
+                               "--chat-from-home", "-AppleInterfaceStyle", "Dark"]
         app.launch()
-        app.buttons["Open chat"].tap()
+        let character = app.staticTexts["Branch preview"].firstMatch
+        character.tap()
         let input = app.descendants(matching: .any).matching(identifier: "chat.input").firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 5))
+        let reply = app.scrollViews["chat.messages"].staticTexts.containing(
+            NSPredicate(format: "label BEGINSWITH %@", "I’m glad")
+        ).firstMatch
+        XCTAssertTrue(reply.isHittable)
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        app.navigationBars.buttons["Back"].tap()
-        app.buttons["Open chat"].tap()
+        app.navigationBars.buttons.firstMatch.tap()
+        character.tap()
         let composer = app.descendants(matching: .any).matching(identifier: "chat.composer").firstMatch
-        let reply = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "I’m glad")).firstMatch
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
         let buttons = app.scrollViews["chat.messages"].buttons.matching(identifier: "Regenerate response")
         let lastButton = buttons.allElementsBoundByIndex.last
@@ -72,8 +77,12 @@ final class ChatScrollRegressionUITests: XCTestCase {
         app.scrollViews["chat.messages"].swipeUp()
         input.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(lastButton.isHittable, "The latest reply must remain visible as the keyboard opens")
-        XCTAssertTrue((0...32).contains(composer.frame.minY - lastButton.frame.maxY))
+        // The lazy stack exposes fewer rows to accessibility after the keyboard reduces its height.
+        guard let focusedButton = buttons.allElementsBoundByIndex.last else { return XCTFail("Missing final actions") }
+        XCTAssertTrue(reply.isHittable, "The latest reply must remain visible as the keyboard opens")
+        XCTAssertTrue(focusedButton.isHittable)
+        XCTAssertGreaterThanOrEqual(focusedButton.frame.minY, reply.frame.maxY)
+        XCTAssertTrue((0...32).contains(composer.frame.minY - focusedButton.frame.maxY))
         XCTAssertFalse(app.buttons["chat.scroll-to-bottom"].exists)
     }
 

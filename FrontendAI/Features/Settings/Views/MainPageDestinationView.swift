@@ -11,9 +11,9 @@ struct MainPageDestinationView: View {
             switch route {
             case let .archive(scope):
                 ChatArchiveView(scope: scope, openChat: openChat)
-            case let .chat(botID):
-                if let bot = bot(withID: botID) {
-                    ChatView(bot: bot)
+            case let .chat(chat):
+                if let bot = bot(withID: chat.botID) {
+                    ChatView(bot: bot, prepared: chat)
                 } else {
                     missingCharacterView
                 }
