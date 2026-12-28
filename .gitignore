@@ -1,9 +1,21 @@
 # Swift and Xcode build output
 .build/
 DerivedData/
+.DerivedData/
 build/
+*.app/
+*.ipa
+*.dSYM/
+*.dSYM.zip
 *.xcarchive/
 *.xcresult/
+*.xctestrun
+*.xcdistributionlogs/
+*.xcactivitylog
+*.trace/
+*.log
+*.crash
+*.ips
 
 # macOS metadata
 .DS_Store
@@ -21,21 +33,41 @@ xcuserdata/
 !.env.template
 Secrets.xcconfig
 *.local.xcconfig
+*.p8
 *.p12
 *.pfx
 *.key
 *.pem
+*.keychain
+*.keychain-db
 *.mobileprovision
 *.provisionprofile
 
 # App data and exported backups may contain chats and API keys
+*.xcappdata/
+*.xcappdata.zip
 *.frontendai-backup
+StoreBackups/
+FrontendAI-Export-*/
+FrontendAI-Import-*/
+FrontendAI-Snapshot-*/
+ChatDrafts/
+*.draft
+Preferences.plist
+**/ChatAppearance/Wallpapers/
+**/ChatAppearance/chat_wallpaper.jpg
 *.sqlite
+*.sqlite-journal
 *.sqlite-shm
 *.sqlite-wal
 *.sqlite3
+*.sqlite3-journal
 *.sqlite3-shm
 *.sqlite3-wal
 *.store
+*.store-journal
 *.store-shm
 *.store-wal
+
+# Local agent instructions
+/AGENTS.md
