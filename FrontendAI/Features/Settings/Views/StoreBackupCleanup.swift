@@ -112,7 +112,7 @@ enum StoreBackupCleanup {
         }
     }
 
-    private static func validateDirectory(_ url: URL, storeURL: URL) throws {
+    static func validateDirectory(_ url: URL, storeURL: URL) throws {
         let fileManager = FileManager.default
         let root = StoreBackupManager.backupsRootURL(for: storeURL).standardizedFileURL
         guard url.isFileURL,
@@ -124,12 +124,35 @@ enum StoreBackupCleanup {
             throw StoreBackupCleanupError.unsafeDirectory
         }
 
+        try validateContents(of: url, storeURL: storeURL)
+    }
+
+    static func validateContents(of url: URL, storeURL: URL) throws {
+        let fileManager = FileManager.default
         let allowedNames = Set(StoreBackupManager.storeFileURLs(for: storeURL).map(\.lastPathComponent))
         let children = try fileManager.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
         guard children.contains(where: { $0.lastPathComponent == storeURL.lastPathComponent }) else {
             throw StoreBackupCleanupError.unsafeDirectory
         }
+        let isFull = children.contains { $0.lastPathComponent == AppBackupFiles.preferencesName }
         for child in children {
+            if child.lastPathComponent == AppBackupFiles.preferencesName {
+                _ = try AppBackupFiles.preferences(in: url)
+                continue
+            }
+            if isFull && child.lastPathComponent == AppBackupFiles.appearanceName {
+                guard try fileManager.attributesOfItem(atPath: child.path)[.type] as? FileAttributeType == .typeDirectory else {
+                    throw StoreBackupCleanupError.unsafeDirectory
+                }
+                _ = try AppBackupFiles.wallpaperPaths(in: url)
+                continue
+            }
+            if child.lastPathComponent == ChatDraftStore.directory(in: url).lastPathComponent {
+                guard (try? ChatDraftStore.validatedFiles(in: child)) != nil else {
+                    throw StoreBackupCleanupError.unsafeDirectory
+                }
+                continue
+            }
             guard allowedNames.contains(child.lastPathComponent),
                   try fileManager.attributesOfItem(atPath: child.path)[.type] as? FileAttributeType == .typeRegular else {
                 throw StoreBackupCleanupError.unsafeDirectory

@@ -9,6 +9,8 @@ struct MessageRow: View {
     let onEdit: (UUID) -> Void
     let onDelete: (UUID) -> Void
     let onBranch: ((UUID) -> Void)?
+    let onBookmark: ((ChatMessageModel) -> Void)?
+    let isBookmarked: (UUID) -> Bool
     let isSelected: Bool?
     let onSelect: ((UUID) -> Void)?
     let availableWidth: CGFloat
@@ -37,6 +39,8 @@ struct MessageRow: View {
         onEdit: @escaping (UUID) -> Void = { _ in },
         onDelete: @escaping (UUID) -> Void,
         onBranch: ((UUID) -> Void)? = nil,
+        onBookmark: ((ChatMessageModel) -> Void)? = nil,
+        isBookmarked: @escaping (UUID) -> Bool = { _ in false },
         isSelected: Bool? = nil,
         onSelect: ((UUID) -> Void)? = nil,
         deletionProgress: CGFloat = 0
@@ -49,6 +53,8 @@ struct MessageRow: View {
         self.onEdit = onEdit
         self.onDelete = onDelete
         self.onBranch = onBranch
+        self.onBookmark = onBookmark
+        self.isBookmarked = isBookmarked
         self.isSelected = isSelected
         self.onSelect = onSelect
         self.deletionProgress = deletionProgress
@@ -57,6 +63,7 @@ struct MessageRow: View {
     var body: some View {
         let fullWidth = chatAppearance.usesFullWidthLayout(isUser: msg.isUser)
         let alignsTrailing = msg.isUser && !fullWidth
+        let isWaitingForResponse = msg.isWaitingForResponse
         HStack(alignment: .top) {
             if let isSelected {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -81,8 +88,10 @@ struct MessageRow: View {
                     .transition(panelTransition)
                 }
 
-                if msg.isWaitingForResponse {
-                    TypingIndicator(startedAt: msg.hasThinkingContent ? nil : msg.streamingStartedAt)
+                if isWaitingForResponse {
+                    TypingIndicator()
+                        .chatEmbeddedText()
+                        .modifier(ChatReadingText(enabled: fullWidth || chatAppearance.botBubbleTransparent))
                         .padding(fullWidth ? .vertical : .all, ChatMessageBubble.contentInset)
                         .background(
                             fullWidth ? Color.clear : bubbleFillColor(for: false),
@@ -92,7 +101,7 @@ struct MessageRow: View {
                         .frame(maxWidth: maxBubbleWidth(for: false), alignment: .leading)
                 } else if !msg.content.isEmpty || msg.isUser {
                     ChatMessageContextMenu(menu: { messageMenu(includesCopyAndEdit: true) }) {
-                        ChatMessageBubble(message: msg)
+                        messageContent(alignsTrailing: alignsTrailing)
                     }
                     .id(msg.currentIndex)
                     .modifier(ChatMessageSendEffect(message: msg))
@@ -115,7 +124,11 @@ struct MessageRow: View {
                     .transition(ErrorMessage.appearanceTransition(reduceMotion: reduceMotion))
                 }
 
-                if msg.showsAssistantControls, isSelected == nil {
+                if msg.isStreaming, !msg.content.isEmpty, !isWaitingForResponse {
+                    // This scrollable buffer stays in place if the reader pauses following.
+                    ChatResponseControls.ReservedSpace()
+                        .padding(.top, 2)
+                } else if msg.showsAssistantControls, isSelected == nil {
                     ChatResponseControls(
                         currentIndex: msg.currentIndex,
                         variantCount: msg.variantCount,
@@ -126,6 +139,7 @@ struct MessageRow: View {
                         next: showNextVariant,
                         regenerate: regenerateResponse
                     )
+                    .modifier(ChatReadingText(enabled: fullWidth || chatAppearance.botBubbleTransparent))
                     .scaleEffect(deletionScale)
                     .padding(.leading, fullWidth ? 0 : ChatMessageBubble.contentInset)
                     .padding(.top, 2)
@@ -176,10 +190,31 @@ struct MessageRow: View {
         }
     }
 
+    @ViewBuilder
+    private func messageContent(alignsTrailing: Bool) -> some View {
+        if msg.attachments.isEmpty {
+            ChatMessageBubble(message: msg)
+        } else {
+            // Keep a single message for selection and long press, with only the caption
+            // and documents inside the bubble. A photo-only message needs no empty tail.
+            let files = msg.attachments.map { ChatMediaReference(messageID: msg.id, file: $0) }
+            let photos = files.filter { $0.file.kind == .image }
+            let documents = files.filter { $0.file.kind != .image }
+            VStack(alignment: alignsTrailing ? .trailing : .leading, spacing: 7) {
+                if !photos.isEmpty {
+                    MessagePhotoStack(photos: photos, alignsTrailing: alignsTrailing)
+                }
+                if !documents.isEmpty || !msg.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ChatMessageBubble(message: msg, documents: documents)
+                }
+            }
+        }
+    }
+
     private func messageMenu(includesCopyAndEdit: Bool) -> UIMenu {
         let disabled: UIMenuElement.Attributes = isGenerating || msg.isStreaming ? .disabled : []
         var actions: [UIMenuElement] = []
-        if includesCopyAndEdit {
+        if includesCopyAndEdit && !msg.content.isEmpty {
             actions.append(UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
                 clipboard.copy(msg.content)
             })
@@ -190,6 +225,16 @@ struct MessageRow: View {
             ) { _ in
                 editSession = EditSession(text: msg.content, isUser: msg.isUser)
             })
+        }
+        if includesCopyAndEdit, msg.failure == nil, let onBookmark {
+            let saved = isBookmarked(msg.id)
+            let action = UIAction(
+                title: saved ? String(localized: "Remove Bookmark") : String(localized: "Bookmark"),
+                image: UIImage(systemName: saved ? "bookmark.slash" : "bookmark"),
+                attributes: disabled
+            ) { _ in onBookmark(msg) }
+            action.accessibilityIdentifier = "chat.bookmark"
+            actions.append(action)
         }
         if !msg.isUser, let onBranch {
             actions.append(UIAction(

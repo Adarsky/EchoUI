@@ -4,6 +4,7 @@ struct OpenRouterModelSearchView: View {
     @Binding var searchText: String
     @FocusState private var isSearchFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     let models: [OpenRouterModel]
     let isLoadingModels: Bool
@@ -15,7 +16,7 @@ struct OpenRouterModelSearchView: View {
     let onSelectModel: (OpenRouterModel) -> Void
 
     private var searchResults: [OpenRouterModel] {
-        OpenRouterModelCatalogService.search(models, matching: searchText)
+        hasSearchQuery ? OpenRouterModelCatalogService.search(models, matching: searchText) : models
     }
 
     private var hasSearchQuery: Bool {
@@ -50,8 +51,15 @@ struct OpenRouterModelSearchView: View {
             .padding(.horizontal, 18)
             .padding(.bottom, 8)
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            // A saved catalog is reusable. The refresh button explicitly reloads it.
+            if phase == .active && models.isEmpty && !isModelLoadDisabled {
+                onLoadModels()
+            }
+        }
         .task {
             try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
             isSearchFocused = true
         }
     }
@@ -101,7 +109,7 @@ struct OpenRouterModelSearchView: View {
 
     @ViewBuilder
     private var content: some View {
-        if hasSearchQuery {
+        if hasSearchQuery || !models.isEmpty {
             searchResultsContent
         } else {
             emptyState
@@ -116,15 +124,10 @@ struct OpenRouterModelSearchView: View {
                 .font(.system(size: 50, weight: .regular))
                 .foregroundStyle(.secondary)
 
-            Text("Models from OpenRouter will appear here.")
+            Text(isLoadingModels ? "Loading OpenRouter models…" : "Tap refresh to load OpenRouter models.")
                 .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-
-            if models.isEmpty || isLoadingModels {
-                loadModelsButton
-                    .padding(.top, 2)
-            }
 
             Spacer()
             Spacer()
@@ -133,32 +136,24 @@ struct OpenRouterModelSearchView: View {
 
     private var bottomSearchControls: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                TextField("Search or enter model name", text: $searchText)
-                    .autocapitalization(.none)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .submitLabel(.go)
-                    .focused($isSearchFocused)
-                    .font(.system(size: 19, weight: .regular))
-                    .foregroundStyle(.primary)
-                    .tint(.blue)
-                    .onSubmit {
-                        if hasSearchQuery {
-                            onUseTypedModel()
-                        }
+            TextField("Search or enter model name", text: $searchText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+                .submitLabel(.go)
+                .focused($isSearchFocused)
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(.primary)
+                .tint(.blue)
+                .onSubmit {
+                    if hasSearchQuery {
+                        onUseTypedModel()
                     }
-
-                if isLoadingModels {
-                    ProgressView()
-                        .controlSize(.small)
                 }
-            }
-            .padding(.leading, 24)
-            .padding(.trailing, 18)
-            .frame(height: 50)
-            .glassEffect(.regular.interactive())
+                .padding(.leading, 24)
+                .padding(.trailing, 18)
+                .frame(height: 50)
+                .glassEffect(.regular.interactive())
 
             refreshModelsButton
 
@@ -191,14 +186,15 @@ struct OpenRouterModelSearchView: View {
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .disabled(isModelLoadDisabled)
-        .accessibilityLabel(models.isEmpty ? "Load OpenRouter models" : "Refresh OpenRouter models")
+        .accessibilityLabel("Refresh OpenRouter models")
     }
 
     private var searchResultsContent: some View {
-        ScrollView {
+        let results = searchResults
+        return ScrollView {
             LazyVStack(spacing: 10) {
-                if !searchResults.isEmpty {
-                    ForEach(searchResults) { model in
+                if !results.isEmpty {
+                    ForEach(results) { model in
                         Button {
                             onSelectModel(model)
                         } label: {
@@ -224,37 +220,12 @@ struct OpenRouterModelSearchView: View {
                 .font(.system(size: 40, weight: .regular))
                 .foregroundStyle(.secondary)
 
-            Text(models.isEmpty ? "Load OpenRouter models to search the official catalog." : "No matching OpenRouter models.")
+            Text(isLoadingModels ? "Loading OpenRouter models…" : "No matching OpenRouter models.")
                 .font(.system(size: 19, weight: .regular))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-
-            if models.isEmpty || isLoadingModels {
-                loadModelsButton
-            }
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private var loadModelsButton: some View {
-        Button(action: onLoadModels) {
-            HStack(spacing: 8) {
-                if isLoadingModels {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                }
-
-                Text(models.isEmpty ? "Load OpenRouter Models" : "Reload OpenRouter Models")
-            }
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
-        }
-        .buttonStyle(.glass)
-        .disabled(isModelLoadDisabled)
     }
 }
 

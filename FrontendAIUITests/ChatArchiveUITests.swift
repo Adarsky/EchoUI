@@ -24,6 +24,39 @@ final class ChatArchiveUITests: XCTestCase {
     }
 
     @MainActor
+    func testFastSwipeHidesArchiveAndAllowsAnotherPullOnShortList() {
+        let app = launchHome()
+        let list = app.collectionViews.firstMatch
+        let archiveRow = control("home.archive.row", in: app)
+        drag(in: list, from: 0.34, to: 0.70)
+        XCTAssertTrue(archiveRow.waitForExistence(timeout: 5))
+
+        list.swipeUp(velocity: .fast)
+        XCTAssertTrue(archiveRow.waitForNonExistence(timeout: 5))
+
+        drag(in: list, from: 0.34, to: 0.70)
+        XCTAssertTrue(archiveRow.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
+    @MainActor
+    func testReturningToTopOfLongListKeepsArchiveHidden() {
+        let app = launchHome(longList: true)
+        let list = app.collectionViews.firstMatch
+        let folder = app.buttons["Projects"].firstMatch
+        let archiveRow = control("home.archive.row", in: app)
+        drag(in: list, from: 0.34, to: 0.70)
+        XCTAssertTrue(archiveRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(folder.isHittable)
+
+        drag(in: list, from: 0.72, to: 0.32)
+        XCTAssertFalse(folder.exists && folder.isHittable)
+
+        drag(in: list, from: 0.28, to: 0.90)
+        XCTAssertTrue(folder.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertFalse(archiveRow.exists)
+    }
+
+    @MainActor
     func testArchiveRowOpensTheArchivedChatList() {
         let app = launchHome()
         XCTAssertFalse(app.staticTexts["Previous project"].exists)
@@ -86,9 +119,10 @@ final class ChatArchiveUITests: XCTestCase {
     }
 
     @MainActor
-    private func launchHome() -> XCUIApplication {
+    private func launchHome(longList: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--chat-archive-ui-testing"]
+        if longList { app.launchArguments.append("--chat-archive-long-list") }
         app.launch()
         XCUIDevice.shared.orientation = .portrait
         XCTAssertTrue(app.staticTexts["Project planner"].waitForExistence(timeout: 5))

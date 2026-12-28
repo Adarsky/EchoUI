@@ -106,7 +106,7 @@ struct ChatBranchingTests {
         )
         try context.save()
 
-        ChatHistoryPersistence.delete(parent, context: context)
+        try ChatHistoryPersistence.delete([parent], context: context)
         try context.save()
 
         #expect(branch.parentHistoryID == nil)
@@ -118,7 +118,32 @@ struct ChatBranchingTests {
     }
 
     @Test @MainActor
-    func branchMarkerSurvivesContinuingAndReopening() throws {
+    func batchDeletionOnlyDetachesSurvivingChildren() throws {
+        let (container, bot) = try makeContainerAndBot()
+        let context = container.mainContext
+        func insert(parent: ChatHistory? = nil) -> ChatHistory {
+            let message = ChatMessageEntity(text: "Hello", isUser: false, index: 0)
+            let history = ChatHistory(parentHistoryID: parent?.historyID, branchedAt: parent?.date,
+                                      branchPointMessageID: parent == nil ? nil : message.id, messages: [message], bot: bot)
+            context.insert(history)
+            return history
+        }
+        let root = insert()
+        let branch = insert(parent: root)
+        let retained = insert(parent: branch)
+        let nested = insert(parent: retained)
+        try context.save()
+        try ChatHistoryPersistence.delete([root, branch], context: context)
+        try context.save()
+        #expect(retained.parentHistoryID == nil)
+        #expect(retained.branchedAt == nil)
+        #expect(retained.branchPointMessageID == nil)
+        #expect(nested.parentHistoryID == retained.historyID)
+        #expect(try context.fetchCount(FetchDescriptor<ChatMessageEntity>()) == 2)
+    }
+
+    @MainActor
+    private func makeBranch() throws -> (ModelContainer, BotModel, ChatHistory, ChatHistory) {
         let (container, bot) = try makeContainerAndBot()
         let context = container.mainContext
         let reply = ChatMessageEntity(text: "Fork here", isUser: false, index: 0)
@@ -127,6 +152,13 @@ struct ChatBranchingTests {
         let branch = try #require(ChatHistoryPersistence.createBranch(
             from: parent, throughMessageID: reply.id, context: context
         ))
+        return (container, bot, parent, branch)
+    }
+
+    @Test @MainActor
+    func branchMarkerSurvivesContinuingAndReopening() throws {
+        let (container, bot, parent, branch) = try makeBranch()
+        let context = container.mainContext
         let originalDate = Date(timeIntervalSince1970: 1_700_000_000)
         branch.branchedAt = originalDate
         let copiedReply = try #require(branch.messages.first)
@@ -206,14 +238,8 @@ struct ChatBranchingTests {
 
     @Test @MainActor
     func nestedBranchHasItsOwnForkAndImmediateParent() throws {
-        let (container, bot) = try makeContainerAndBot()
+        let (container, _, _, branch) = try makeBranch()
         let context = container.mainContext
-        let reply = ChatMessageEntity(text: "Fork here", isUser: false, index: 0)
-        let parent = ChatHistory(messages: [reply], bot: bot)
-        context.insert(parent)
-        let branch = try #require(ChatHistoryPersistence.createBranch(
-            from: parent, throughMessageID: reply.id, context: context
-        ))
         let copiedReply = try #require(branch.messages.first)
         let nested = try #require(ChatHistoryPersistence.createBranch(
             from: branch, throughMessageID: copiedReply.id, context: context

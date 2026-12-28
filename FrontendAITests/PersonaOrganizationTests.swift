@@ -28,8 +28,11 @@ struct PersonaOrganizationTests {
         #expect(savedFork.systemPrompt == "Write vivid stories")
         #expect(savedFork.parentPersonaID == savedSource.id)
         #expect(savedFork.avatarData == savedSource.avatarData)
-        #expect(PersonaOrganization.roots(in: saved).map(\.id) == [savedSource.id])
-        #expect(PersonaOrganization.children(of: savedSource.id, in: saved).map(\.id) == [savedFork.id])
+        #expect(PersonaOrganization.rows(in: saved, expanded: []).map(\.id) == [savedSource.id])
+        let expanded = PersonaOrganization.rows(in: saved, expanded: [savedSource.id])
+        #expect(expanded.map(\.id) == [savedSource.id, savedFork.id])
+        #expect(expanded.map(\.depth) == [0, 1])
+        #expect(expanded.map(\.childCount) == [1, 0])
     }
 
     @Test func deletingParentPromotesItsForks() throws {

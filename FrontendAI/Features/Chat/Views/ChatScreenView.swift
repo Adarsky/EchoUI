@@ -16,7 +16,6 @@ struct ChatScreenView: View {
             content: ChatScreenContent(model: model, bindings: bindings, actions: actions,
                                        deletion: deletion, deletionGeometry: deletionGeometry,
                                        deleteMessages: deleteMessages, finishDeletion: finishDeletion)
-                .ignoresSafeArea(.container, edges: .horizontal)
         )
         .ignoresSafeArea(.container)
         .ignoresSafeArea(.keyboard, edges: .bottom)

@@ -23,6 +23,77 @@ struct PrivateUsageAndBackupTests {
         #expect(PrivateChatVisibility.visibleHistories(from: histories, folders: [folder], isUnlocked: true).count == 3)
     }
 
+    @Test func usageCountsStorageOncePerHistoryAndFiltersTrafficByMessageDate() throws {
+        let now = Date.now
+        let earlier = now.addingTimeInterval(-3600)
+        let bot = makeBot("Current")
+        let first = ChatHistory(messages: [
+            ChatMessageEntity(text: "Old", isUser: true, index: 0, timestamp: earlier.addingTimeInterval(-1)),
+            ChatMessageEntity(text: "Current", isUser: false, index: 1, timestamp: earlier)
+        ], date: earlier, bot: bot)
+        let second = ChatHistory(messages: [
+            ChatMessageEntity(text: "Fallback", isUser: true, index: 0),
+            ChatMessageEntity(text: "Future", isUser: false, index: 1, timestamp: now.addingTimeInterval(1))
+        ], date: now, bot: bot)
+        let orphan = ChatHistory(messages: [], bot: makeBot("Deleted"))
+        let histories = [first, second, orphan]
+        let rows = CacheRow.makeRows(bots: [bot], histories: histories)
+        let expected = histories.reduce(0) { $0 + CacheEstimator.estimatedByteCount(for: $1) }
+        #expect(rows.count == 2)
+        #expect(rows.allSatisfy { $0.totalBytes == expected })
+        #expect(rows.reduce(0) { $0 + $1.byteCount } == expected)
+        #expect(rows.first?.histories.map(\.date) == [now, earlier])
+        let points = DataUsagePoint.makePoints(bots: [bot], histories: histories, in: earlier...now)
+        #expect(points.map(\.date) == [earlier, now])
+    }
+
+    @Test func restoringAnOlderPublicStoreIsolatesAndPreservesPrivateDrafts() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "DraftRestore.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let seed = directory.appendingPathComponent("Seed.store")
+        let schema = StoreSchema.make()
+        let container = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, url: seed, cloudKitDatabase: .none)
+        ])
+        let bot = makeBot("Initially public")
+        let store = directory.appendingPathComponent("FrontendAI.store")
+        let drafts = ChatDraftStore.directory(in: directory)
+        let text = "Private draft \(UUID().uuidString)"
+        container.mainContext.insert(bot)
+        try container.mainContext.save()
+        try SQLiteStoreSnapshot.makeSnapshotData(from: seed, maximumByteCount: 1_024 * 1_024).write(to: store)
+        let publicBackup = try LocalStoreBackup.create(from: [.init(url: store)], storeURL: store)
+        container.mainContext.insert(ChatFolder(name: "Private", botIDStrings: [ChatFolder.storageID(for: bot.id)]))
+        try container.mainContext.save()
+        try SQLiteStoreSnapshot.makeSnapshotData(from: seed, maximumByteCount: 1_024 * 1_024).write(to: store)
+        #expect(ChatDraftStore.saveDraft(text, for: bot.id, storageDirectoryURL: drafts))
+
+        StoreRecoveryManager.scheduleRestore(publicBackup, defaults: defaults)
+        try StoreRecoveryManager.performPendingRestoreIfNeeded(storeURL: store, defaults: defaults)
+        #expect(ChatDraftStore.loadDraft(for: bot.id, storageDirectoryURL: drafts) == nil)
+        let backups = StoreRecoveryManager.recoverySnapshot(storeURL: store, defaults: defaults).backupDirectories
+        let privateBackup = try #require(backups.first { $0.name != publicBackup.name })
+        let archivedDrafts = ChatDraftStore.directory(in: privateBackup.url)
+        #expect(ChatDraftStore.loadDraft(for: bot.id, storageDirectoryURL: archivedDrafts) == text)
+        #expect(privateBackup.draftByteCount == Int64(text.utf8.count))
+        let exported = try PortableStoreBackup.makeBackupFile(from: privateBackup.files)
+        defer { FrontendAIBackupDocument(url: exported).removeTemporaryFile() }
+        #expect(try Data(contentsOf: exported).range(of: Data(text.utf8)) == nil)
+
+        #expect(ChatDraftStore.saveDraft("New public draft", for: bot.id, storageDirectoryURL: drafts))
+        StoreRecoveryManager.scheduleRestore(privateBackup, defaults: defaults)
+        try StoreRecoveryManager.performPendingRestoreIfNeeded(storeURL: store, defaults: defaults)
+        #expect(ChatDraftStore.loadDraft(for: bot.id, storageDirectoryURL: drafts) == text)
+        #expect(ChatDraftStore.loadDraft(for: bot.id, storageDirectoryURL: archivedDrafts) == text)
+        try StoreBackupCleanup.delete(privateBackup, storeURL: store, defaults: defaults)
+        #expect(!FileManager.default.fileExists(atPath: privateBackup.url.path))
+        #expect(ChatDraftStore.loadDraft(for: bot.id, storageDirectoryURL: drafts) == text)
+    }
+
     @Test func forgedSQLiteHeaderIsRejectedWithoutCreatingABackup() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -79,6 +150,9 @@ struct PrivateUsageAndBackupTests {
         let url = directory.appendingPathComponent("FrontendAI.store")
         let original = Data("existing store bytes must be retained".utf8)
         try original.write(to: url)
+        let drafts = ChatDraftStore.directory(in: directory)
+        let botID = UUID()
+        #expect(ChatDraftStore.saveDraft("Unsent", for: botID, storageDirectoryURL: drafts))
         let backupDirectory = StoreBackupManager.backupsRootURL(for: url).appendingPathComponent("Invalid", isDirectory: true)
         try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
         let badStore = backupDirectory.appendingPathComponent("FrontendAI.store")
@@ -89,6 +163,7 @@ struct PrivateUsageAndBackupTests {
         StoreRecoveryManager.scheduleRestore(StoreBackupSnapshot(url: backupDirectory, files: [.init(url: badStore)]), defaults: defaults)
         #expect(throws: (any Error).self) { try StoreRecoveryManager.performPendingRestoreIfNeeded(storeURL: url, defaults: defaults) }
         #expect(try Data(contentsOf: url) == original)
+        #expect(ChatDraftStore.loadDraft(for: botID, storageDirectoryURL: drafts) == "Unsent")
         #expect(try StoreRecoveryManager.performPendingRestoreIfNeeded(storeURL: url, defaults: defaults) == nil)
     }
 

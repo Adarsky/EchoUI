@@ -12,6 +12,8 @@ final class FrontendAIUITestsLaunchTests: XCTestCase {
 
     @MainActor
     func testLaunch() {
+        // The last launch configuration can leave subsequent chat tests in landscape.
+        defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
         app.launch()
 
@@ -22,6 +24,7 @@ final class FrontendAIUITestsLaunchTests: XCTestCase {
 
     @MainActor
     func testLoadingScreen() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
         let app = XCUIApplication()
         app.launchArguments = ["--loading-screen-ui-testing"]
         app.launch()

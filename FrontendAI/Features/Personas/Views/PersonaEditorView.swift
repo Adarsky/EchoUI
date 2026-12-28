@@ -1,32 +1,6 @@
 import PhotosUI
 import SwiftData
 import SwiftUI
-import UIKit
-
-private struct PersonaPhotoPreview: View {
-    let data: Data?
-    let systemName: String
-
-    var body: some View {
-        Group {
-            if let data, let image = UIImage(data: data) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: systemName)
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(.secondary)
-                    .padding(14)
-            }
-        }
-        .frame(width: 56, height: 56)
-        .background(Color(.tertiarySystemFill), in: Circle())
-        .clipShape(Circle())
-        .accessibilityHidden(true)
-    }
-}
 
 struct PersonaEditorView: View {
     let source: PersonaModel?
@@ -39,8 +13,6 @@ struct PersonaEditorView: View {
     @State private var prompt: String
     @State private var avatarData: Data?
     @State private var selectedPhoto: PhotosPickerItem?
-    @State private var pendingAvatarImage: AvatarEditorDraftImage?
-    @State private var isLoadingPhoto = false
     @State private var editorError: String?
     @FocusState private var focusedField: Field?
 
@@ -53,7 +25,7 @@ struct PersonaEditorView: View {
         self.source = source
         self.isFork = isFork
         self.onCreate = onCreate
-        _name = State(initialValue: isFork ? source.map { "\($0.name) Fork" } ?? "" : source?.name ?? "")
+        _name = State(initialValue: source.map { isFork ? "\($0.name) Fork" : $0.name } ?? "")
         _prompt = State(initialValue: source?.systemPrompt ?? "")
         _avatarData = State(initialValue: source?.avatarData)
     }
@@ -67,7 +39,6 @@ struct PersonaEditorView: View {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && hasChanges
-            && !isLoadingPhoto
             && selectedPhoto == nil
     }
 
@@ -77,38 +48,42 @@ struct PersonaEditorView: View {
     }
 
     var body: some View {
-        let photoData = avatarData
-        let photoSystemName = source?.avatarSystemName ?? "person.crop.circle.fill"
-        let photoTitle = avatarData == nil ? "Choose a photo" : "Change photo"
         Form {
-            if isFork, let source {
-                Section {
-                    Label("Fork of \(source.name)", systemImage: "arrow.triangle.branch")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
             Section {
-                PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                    HStack(spacing: 14) {
-                        PersonaPhotoPreview(data: photoData, systemName: photoSystemName)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Photo")
-                                .foregroundStyle(.primary)
-                            Text(photoTitle)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
+                VStack(spacing: 10) {
+                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                        PersonaAvatar(name: name, data: avatarData, size: 100)
+                            .overlay(alignment: .bottomTrailing) {
+                                Image(systemName: "camera.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 32, height: 32)
+                                    .background(.tint, in: .circle)
+                                    .padding(3)
+                                    .background(Color(.systemGroupedBackground), in: .circle)
+                            }
+                            .overlay {
+                                if selectedPhoto != nil { ProgressView().tint(.white) }
+                            }
                     }
-                    .frame(minHeight: 64)
+                    .buttonStyle(.plain)
+                    .disabled(selectedPhoto != nil)
+                    .accessibilityLabel(avatarData == nil ? "Choose persona photo" : "Change persona photo")
+                    if isFork, let source {
+                        Label("Fork of \(source.name)", systemImage: "arrow.triangle.branch")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if avatarData != nil {
+                        Button("Remove Photo", role: .destructive) { avatarData = nil }
+                            .font(.subheadline)
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(avatarData == nil ? "Choose persona photo" : "Change persona photo")
+                .frame(maxWidth: .infinity)
+                .listRowBackground(Color.clear)
+                .listRowInsets(.vertical, 4)
             }
 
             Section("Name") {
@@ -123,7 +98,7 @@ struct PersonaEditorView: View {
             Section {
                 ZStack(alignment: .topLeading) {
                     if prompt.isEmpty {
-                        Text("Describe how this persona should respond…")
+                        Text("Write in a warm, concise style…")
                             .foregroundStyle(.tertiary)
                             .padding(.top, 8)
                             .padding(.leading, 5)
@@ -139,16 +114,16 @@ struct PersonaEditorView: View {
             } header: {
                 Text("Prompt")
             } footer: {
-                Text("These instructions shape the persona’s replies.")
+                Text("Describe how the assistant should respond when you use this persona.")
             }
         }
-        .formStyle(.grouped)
+        .tint(.blue)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button(source == nil ? "Create" : isFork ? "Create Fork" : "Save", action: save)
+                Button(source == nil ? "Create" : isFork ? "Create Fork" : "Save", role: .confirm, action: save)
                     .disabled(!canSave)
                     .keyboardShortcut("s", modifiers: .command)
             }
@@ -159,59 +134,13 @@ struct PersonaEditorView: View {
                 }
             }
         }
-        .task(id: selectedPhoto) {
-            await loadPhoto()
-        }
-        .sheet(item: $pendingAvatarImage, onDismiss: cancelPhotoEditing) { draft in
-            AvatarImageEditorView(
-                image: draft.image,
-                onCancel: cancelPhotoEditing,
-                onApply: applyPhoto
-            )
-        }
+        .modifier(AvatarPhotoEditor(selection: $selectedPhoto, data: $avatarData) { focusedField = nil })
         .alert("Couldn’t Complete Action", isPresented: Binding(
             get: { editorError != nil },
             set: { if !$0 { editorError = nil } }
         )) { } message: {
             Text(editorError ?? "Please try again.")
         }
-    }
-
-    private func loadPhoto() async {
-        guard let selectedPhoto else { return }
-        isLoadingPhoto = true
-        defer { isLoadingPhoto = false }
-
-        do {
-            let data = try await selectedPhoto.loadTransferable(type: Data.self)
-            try Task.checkCancellation()
-            guard let data, let image = UIImage(data: data) else {
-                editorError = "Choose another photo and try again."
-                self.selectedPhoto = nil
-                return
-            }
-            focusedField = nil
-            pendingAvatarImage = AvatarEditorDraftImage(image: image)
-        } catch {
-            guard !Task.isCancelled else { return }
-            editorError = "Choose another photo and try again."
-            self.selectedPhoto = nil
-        }
-    }
-
-    private func cancelPhotoEditing() {
-        pendingAvatarImage = nil
-        selectedPhoto = nil
-    }
-
-    private func applyPhoto(_ image: UIImage) {
-        guard let data = image.jpegData(compressionQuality: 0.9) else {
-            editorError = "Choose another photo and try again."
-            cancelPhotoEditing()
-            return
-        }
-        avatarData = data
-        cancelPhotoEditing()
     }
 
     private func save() {

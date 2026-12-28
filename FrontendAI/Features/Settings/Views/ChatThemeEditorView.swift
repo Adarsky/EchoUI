@@ -27,7 +27,8 @@ struct ChatThemeEditorView: View {
     var body: some View {
         NavigationStack {
             ChatAppearanceForm(
-                appearance: $appearance, wallpaperOverride: pendingWallpaper, onSetWallpaper: setWallpaper
+                appearance: $appearance, wallpaperOverride: pendingWallpaper, onSetWallpaper: setWallpaper,
+                onDeleteTheme: onDelete == nil ? nil : { confirmsDeletion = true }
             ) {
                 Section("Theme Name") {
                     TextField("Theme name", text: $name)
@@ -44,29 +45,29 @@ struct ChatThemeEditorView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) { dismiss() }
                 }
-                if onDelete != nil {
-                    ToolbarItem(placement: .secondaryAction) {
-                        Button("Delete Theme", systemImage: "trash", role: .destructive) {
-                            confirmsDeletion = true
-                        }
-                    }
-                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: save)
-                        .disabled(trimmedName.isEmpty || saving)
-                        .accessibilityIdentifier("themeEditor.save")
+                    Button(action: save) {
+                        Image(systemName: "checkmark")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .glassEffect(.regular.tint(.blue).interactive())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(trimmedName.isEmpty || saving)
+                    .opacity(trimmedName.isEmpty || saving ? 0.45 : 1)
+                    .accessibilityLabel("Save")
+                    .accessibilityIdentifier("themeEditor.save")
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .presentationDetents([.large])
         .interactiveDismissDisabled(saving)
         .disabled(saving)
-        .alert("Delete Theme?", isPresented: $confirmsDeletion) {
-            Button("Delete Theme", role: .destructive) {
-                onDelete?()
-                dismiss()
-            }
-            Button("Cancel", role: .cancel) { }
+        .themeDeletionAlert(isPresented: $confirmsDeletion) {
+            onDelete?()
+            dismiss()
         }
         .alert("Couldn’t Save Wallpaper", isPresented: $wallpaperSaveFailed) {
             Button("OK", role: .cancel) { }

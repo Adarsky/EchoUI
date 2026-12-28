@@ -30,6 +30,56 @@ struct PortableStoreFileBackupTests {
         #expect(saved.map(\.text) == ["Durable private conversation"])
     }
 
+    // Opt in with RUN_LARGE_BACKUP_TEST=1 on a simulator with 20 GiB free.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RUN_LARGE_BACKUP_TEST"] == "1"))
+    func fiveGiBEncryptedFullBackupRestoresAllMessages() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let defaultsName = "FiveGiBBackup.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: defaultsName))
+        defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let store = directory.appendingPathComponent("FrontendAI.store")
+        let count = 5 * 1024
+        try autoreleasepool {
+            let container = try applicationContainer(at: store)
+            for index in 0..<count {
+                container.mainContext.insert(ChatMessageEntity(text: "seed", isUser: true, index: index))
+            }
+            try container.mainContext.save()
+        }
+
+        // Grow real message rows in SQLite, keeping the fixture out of the Swift heap.
+        var db: OpaquePointer?
+        try #require(sqlite3_open(store.path, &db) == SQLITE_OK)
+        do {
+            defer { sqlite3_close(db) }
+            try execute("PRAGMA journal_mode=DELETE; UPDATE ZCHATMESSAGEENTITY SET ZTEXT=hex(zeroblob(524288))", in: db)
+        }
+        let password = "Large backup test"
+        let progress = BackupEncryptionProgress()
+        let archive = try PortableStoreBackup.makeBackupFile(
+            from: files(at: store), snapshotLiveStore: true, includeAppData: true,
+            password: password, defaults: defaults, encryptionEvent: { progress.record($0) }
+        )
+        defer { FrontendAIBackupDocument(url: archive).removeTemporaryFile() }
+        let blocks = try #require(progress.sample.blocks)
+        #expect(progress.sample.finishedAt != nil)
+        #expect(blocks.number == blocks.count)
+        #expect(blocks.number > Int64(count))
+        #expect(blocks.completed > Int64(count) * 1024 * 1024)
+        #expect(blocks.fraction == 1)
+        let size = StoreRecoveryFileSnapshot(url: archive).byteCount
+        try #require(size > Int64(count) * 1024 * 1024)
+        print("Encrypted archive bytes: \(size)")
+        let backup = try PortableStoreBackup.importBackupFile(at: archive, storeURL: store, password: password)
+        StoreRecoveryManager.scheduleRestore(backup, defaults: defaults)
+        try StoreRecoveryManager.performPendingRestoreIfNeeded(storeURL: store, defaults: defaults)
+        let restored = try applicationContainer(at: store)
+        #expect(try restored.mainContext.fetchCount(FetchDescriptor<ChatMessageEntity>()) == count)
+        let last = FetchDescriptor<ChatMessageEntity>(predicate: #Predicate { $0.index == 5119 })
+        #expect(try restored.mainContext.fetch(last).first?.text.utf8.count == 1_048_576)
+    }
+
     @Test func savedBackupExportIncludesWALWithoutChangingRecoveryFiles() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -71,19 +121,21 @@ struct PortableStoreFileBackupTests {
         #expect(try container.mainContext.fetch(FetchDescriptor<ChatMessageEntity>()).map(\.text) == ["Durable private conversation"])
     }
 
-    @Test func oversizedSQLiteImportIsRejectedWithoutKeepingAPartialBackup() throws {
+    @Test func multiGigabyteStoresAreRepresentableAndExplicitCopyLimitsStillApply() throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let archive = directory.appendingPathComponent("Oversized.frontendai-backup")
+        let archive = directory.appendingPathComponent("Large.frontendai-backup")
+        let destination = directory.appendingPathComponent("Copy.store")
+        let size = 5 * 1_024 * 1_024 * 1_024
+        #expect(PortableStoreBackup.maximumStoreByteCount >= size)
         try Data("SQLite format 3\0".utf8).write(to: archive)
         let handle = try FileHandle(forWritingTo: archive)
-        try handle.truncate(atOffset: UInt64(PortableStoreBackup.maximumStoreByteCount + 1))
+        try handle.truncate(atOffset: UInt64(size))
         try handle.close()
-        let store = directory.appendingPathComponent("FrontendAI.store")
         #expect(throws: PortableStoreBackupError.self) {
-            try PortableStoreBackup.importBackupFile(at: archive, storeURL: store)
+            try PortableStoreBackup.copyBoundedFile(from: archive, to: destination, maximumByteCount: 4096)
         }
-        #expect(backupDirectories(for: store).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
     }
 
     @Test func truncatedAndForeignSQLiteImportsLeaveActiveDataUntouched() throws {

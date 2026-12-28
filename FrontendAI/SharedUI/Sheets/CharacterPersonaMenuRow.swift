@@ -8,29 +8,7 @@ struct CharacterPersonaMenuRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Group {
-                if let persona, persona.avatarData != nil {
-                    persona.avatarImage
-                        .resizable()
-                        .scaledToFill()
-                } else if let persona {
-                    Image(systemName: persona.avatarSystemName)
-                        .resizable()
-                        .scaledToFit()
-                        .padding(9)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Image(systemName: "person.crop.circle")
-                        .resizable()
-                        .scaledToFit()
-                        .padding(6)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 42, height: 42)
-            .background(.quaternary, in: .circle)
-            .clipShape(.circle)
-            .accessibilityHidden(true)
+            PersonaAvatar(persona, size: 42)
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
@@ -48,7 +26,7 @@ struct CharacterPersonaMenuRow: View {
             if isSelected {
                 Image(systemName: "checkmark")
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(.tint)
                     .accessibilityHidden(true)
             }
         }

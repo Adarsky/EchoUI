@@ -8,20 +8,19 @@ struct PersonasUITestHost: View {
     @State private var personaManager: PersonaManager
 
     init() {
-        let schema = Schema([
-            BotModel.self, APIServer.self, PersonaModel.self,
-            ChatHistory.self, ChatMessageEntity.self, ChatFolder.self
-        ])
-        let container = try! ModelContainer(
-            for: schema,
-            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
-        )
+        let container = StoreSchema.previewContainer()
         container.mainContext.insert(PersonaModel(
             name: "Writer",
             systemPrompt: "Write clearly and concisely.",
             avatarSystemName: "person.crop.circle.fill",
             iconColorName: "blue"
         ))
+        for (name, prompt) in [("Study Partner", "Explain new concepts with simple examples."),
+                               ("Travel Guide", "Find local favorites and quiet places to explore.")] {
+            container.mainContext.insert(PersonaModel(
+                name: name, systemPrompt: prompt, avatarSystemName: "person.fill", iconColorName: "blue"
+            ))
+        }
         try! container.mainContext.save()
 
         let manager = PersonaManager(defaults: UserDefaults(suiteName: "PersonasUITests")!)

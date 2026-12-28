@@ -5,6 +5,67 @@ enum ChatAppearancePresetStore {
     // Creating, assigning and deleting a theme can touch both the collection and a scope.
     static let mutationLock = NSRecursiveLock()
 
+    /// Old character overrides stored the style directly instead of a theme ID.
+    /// Run once per restored settings set. Later edits and theme deletion can
+    /// deliberately create unlinked snapshots and must not recreate a theme.
+    @MainActor
+    static func migrateCharacterThemesIfNeeded(for bots: [BotModel], defaults: UserDefaults = .standard) {
+        guard !bots.isEmpty else { return }
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
+        let marker = ChatAppearanceStorageKeys.migratedCharacterThemes
+        guard !defaults.bool(forKey: marker) else { return }
+        let decoder = JSONDecoder()
+        var candidates: [(id: UUID, name: String, key: String, style: ChatAppearanceSnapshot)] = []
+        for bot in bots {
+            let key = ChatAppearanceStore.botOverrideKey(bot.id)
+            guard let data = defaults.data(forKey: key),
+                  let style = try? decoder.decode(ChatAppearanceSnapshot.self, from: data) else { continue }
+            let name = bot.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            candidates.append((bot.id, name.isEmpty ? "Character" : name, key, style))
+        }
+        guard !candidates.isEmpty else {
+            defaults.set(true, forKey: marker)
+            return
+        }
+        let libraryKey = ChatAppearanceStorageKeys.appearancePresets
+        var presets: [ChatAppearancePreset]
+        if defaults.object(forKey: libraryKey) != nil {
+            // Never replace an unreadable library with starter themes.
+            guard let data = defaults.data(forKey: libraryKey),
+                  let saved = try? decoder.decode([ChatAppearancePreset].self, from: data) else { return }
+            presets = saved
+        } else {
+            presets = starterThemes()
+        }
+        var names = Set(presets.map { $0.name.lowercased() })
+        var assignments: [String: UUID] = [:]
+        for candidate in candidates.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
+            // Resume safely if a previous run saved the library before all links.
+            if let existing = presets.first(where: { $0.migratedBotID == candidate.id && $0.appearance == candidate.style }) {
+                assignments[candidate.key] = existing.id
+                continue
+            }
+            let base = "\(candidate.name)'s Theme"
+            var name = base
+            var suffix = 2
+            while !names.insert(name.lowercased()).inserted {
+                name = "\(base) (\(suffix))"
+                suffix += 1
+            }
+            var theme = ChatAppearancePreset(name: name, appearance: candidate.style)
+            theme.migratedBotID = candidate.id
+            presets.append(theme)
+            assignments[candidate.key] = theme.id
+        }
+        guard let encoded = try? JSONEncoder().encode(presets) else { return }
+        defaults.set(encoded, forKey: libraryKey)
+        guard defaults.data(forKey: libraryKey) == encoded else { return }
+        for (key, id) in assignments { defaults.set(id.uuidString, forKey: key) }
+        defaults.set(true, forKey: marker)
+        ChatAppearanceStore.bumpRevision(defaults: defaults)
+    }
+
     static func load(defaults: UserDefaults = .standard) -> [ChatAppearancePreset] {
         mutationLock.lock()
         defer { mutationLock.unlock() }
@@ -131,16 +192,33 @@ enum ChatAppearancePresetStore {
 
         let prefix = ChatAppearanceStorageKeys.chatAppearancePrefix
         var assignedChats: [(botID: UUID, firstMessageID: UUID, presetID: UUID)] = []
+        var assignedHistories: [UUID: (botID: UUID, presetID: UUID)] = [:]
         for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(prefix) {
             let chatID = key.dropFirst(prefix.count)
             let components = chatID.split(separator: ".")
-            guard let rawID = value as? String, let presetID = UUID(uuidString: rawID), components.count == 2,
+            guard let rawID = value as? String, let presetID = UUID(uuidString: rawID),
+                  components.count == 2 || (components.count == 3 && components[1] == "history"),
                   let botID = UUID(uuidString: String(components[0])), knownBots.contains(botID),
-                  let firstMessageID = UUID(uuidString: String(components[1])) else { continue }
+                  let scopeID = UUID(uuidString: String(components[components.count - 1])) else { continue }
             if let currentChatID, chatID == currentChatID {
                 result[presetID, default: []].insert(botID)
+            } else if components.count == 3 {
+                assignedHistories[scopeID] = (botID, presetID)
             } else {
-                assignedChats.append((botID, firstMessageID, presetID))
+                assignedChats.append((botID, scopeID, presetID))
+            }
+        }
+
+        if !assignedHistories.isEmpty {
+            let candidates = Array(assignedHistories.keys)
+            var descriptor = FetchDescriptor<ChatHistory>(predicate: #Predicate {
+                $0.historyID.flatMap { candidates.contains($0) } ?? false
+            })
+            descriptor.propertiesToFetch = [\.historyID, \.botID]
+            for history in (try? context.fetch(descriptor)) ?? [] {
+                guard let id = history.historyID, let assignment = assignedHistories[id],
+                      assignment.botID == history.botID else { continue }
+                result[assignment.presetID, default: []].insert(assignment.botID)
             }
         }
 

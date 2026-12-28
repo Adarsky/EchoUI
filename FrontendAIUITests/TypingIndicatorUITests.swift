@@ -28,7 +28,10 @@ final class TypingIndicatorUITests: XCTestCase {
         let dot = indicator(in: app)
         XCTAssertTrue(dot.waitForExistence(timeout: 5))
         app.buttons["streaming.think"].tap()
-        XCTAssertTrue(dot.waitForNonExistence(timeout: 5))
+        let thinking = app.buttons["chat.thinking"]
+        XCTAssertTrue(thinking.waitForExistence(timeout: 5))
+        XCTAssertTrue(dot.isHittable)
+        XCTAssertLessThan(thinking.frame.maxY, dot.frame.minY)
         app.buttons["streaming.chunk"].tap()
         app.buttons["streaming.end-thinking"].tap()
         XCTAssertTrue(dot.waitForExistence(timeout: 5))
@@ -49,16 +52,18 @@ final class TypingIndicatorUITests: XCTestCase {
     }
 
     @MainActor
-    func testStoppingDuringThinkingRemovesTheUnansweredRow() {
+    func testStoppingDuringThinkingRemovesDotsAndKeepsReasoningReadable() {
         let app = launch()
         app.buttons["streaming.send"].tap()
         app.buttons["streaming.think"].tap()
         let thinking = app.buttons["chat.thinking"]
         XCTAssertTrue(thinking.waitForExistence(timeout: 5))
         app.buttons["Stop generating"].tap()
-        XCTAssertTrue(thinking.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Regenerate response"].exists)
-        XCTAssertFalse(indicator(in: app).exists)
+        XCTAssertTrue(indicator(in: app).waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Regenerate response"].waitForExistence(timeout: 5))
+        XCTAssertTrue(thinking.isHittable)
+        thinking.tap()
+        XCTAssertTrue(app.staticTexts["chat.thinking.title"].waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -88,6 +93,7 @@ final class TypingIndicatorUITests: XCTestCase {
 
     @MainActor
     private func launch(_ arguments: [String] = []) -> XCUIApplication {
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments = [
             "--streaming-chat-ui-testing", "--chat-controls-ui-testing",

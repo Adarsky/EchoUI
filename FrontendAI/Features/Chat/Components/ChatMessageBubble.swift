@@ -5,17 +5,32 @@ struct ChatMessageBubble: View {
     static let contentInset: CGFloat = 12
 
     @ObservedObject var message: ChatMessageModel
+    @State private var displayedStream = false
     var showsBackground = true
+    var documents: [ChatMediaReference] = []
     @Environment(\.chatAppearance) private var appearance
 
     var body: some View {
         let fullWidth = appearance.usesFullWidthLayout(isUser: message.isUser)
         let textColor: Color = message.isUser && !fullWidth && !isTransparent ? .white : .primary
-        ChatMarkdownView(
-            blocks: message.markdownBlocks,
-            fadesStreamingText: message.isStreaming && appearance.messageTextFadeInEnabled,
-            textColor: textColor
-        )
+        VStack(alignment: .leading, spacing: 8) {
+            if !documents.isEmpty {
+                MessageDocuments(files: documents).chatEmbeddedText()
+            }
+            if documents.isEmpty || !message.content.isEmpty {
+                ChatMarkdownView(
+                    blocks: message.markdownBlocks,
+                    fadesStreamingText: message.isStreaming && appearance.messageTextFadeInEnabled,
+                    textColor: textColor
+                )
+            }
+        }
+        .modifier(ChatReadingText(enabled: isTransparent || fullWidth))
+        // Preserve the live paragraph and its line breaks on the final packet.
+        .environment(\.chatUsesSavedMath, !message.isStreaming && !displayedStream)
+        .onChange(of: message.isStreaming, initial: true) { _, streaming in
+            if streaming { displayedStream = true }
+        }
         .environment(\.chatRevealedSpoilers, message.revealedSpoilers)
         .environment(\.chatRevealSpoiler, message.revealSpoiler)
         .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)

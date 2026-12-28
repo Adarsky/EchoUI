@@ -8,7 +8,7 @@ struct OpenAIStreamChunk: Codable {
             let content: String?
         }
         let delta: Delta
-        let index: Int
+        let index: Int?
         let finish_reason: String?
     }
     let choices: [Choice]
@@ -102,6 +102,9 @@ struct ServerConfig: Sendable {
     let allowInsecureTLS: Bool
     let customCACertificateData: Data?
     let thinkingEffort: APIThinkingEffort
+    var attachmentSupport: AttachmentSupport = .none
+    var attachmentScope: Data?
+    var summaryOutputLimit: Int?
 }
 
 extension ServerConfig {
@@ -123,6 +126,12 @@ actor APIService {
         session: URLSession? = nil,
         limits: APIStreamLimits = .standard
     ) async throws -> String {
+        guard messages.allSatisfy({ $0.references.isEmpty && ($0.uploads.isEmpty || $0.role == "user") }) else {
+            throw AttachmentError.invalid
+        }
+        let uploads = messages.flatMap(\.uploads)
+        guard uploads.allSatisfy({ $0.file.scope == config.attachmentScope }) else { throw AttachmentError.differentServer }
+        try ChatUpload.validate(uploads, for: config.attachmentSupport)
         switch config.type {
         case .openai:
             return try await sendToOpenAI(messages: messages, config: config, onStream: onStream, session: session, limits: limits)
@@ -179,7 +188,8 @@ actor APIService {
         var replyBytes = 0
         try await readEvents(from: stream, limits: limits) { eventData in
             try appendOpenAIEvent(eventData, to: &finalResultParts, onStream: onStream,
-                                  replyByteCount: &replyBytes, maximumReplyBytes: limits.replyBytes)
+                                  replyByteCount: &replyBytes, maximumReplyBytes: limits.replyBytes,
+                                  requireComplete: config.summaryOutputLimit != nil)
         }
         return finalResultParts.joined()
     }
@@ -242,7 +252,8 @@ actor APIService {
             try appendOpenRouterEvent(
                 eventData, to: &finalResultParts,
                 thinkingOpened: &injectedThinkingOpened, thinkingClosed: &injectedThinkingClosed,
-                onStream: onStream, replyByteCount: &replyBytes, maximumReplyBytes: limits.replyBytes
+                onStream: onStream, replyByteCount: &replyBytes, maximumReplyBytes: limits.replyBytes,
+                requireComplete: config.summaryOutputLimit != nil
             )
         }
         return finalResultParts.joined()
@@ -279,10 +290,12 @@ actor APIService {
             "stream": true
         ]
 
-        if let isEnabled = config.thinkingEffort.thinkingEnabledValue {
-            body["enable_thinking"] = isEnabled
-        } else if let effort = config.thinkingEffort.reasoningEffortValue {
+        if let effort = config.thinkingEffort.reasoningEffortValue {
             body["reasoning_effort"] = effort
+        }
+        if let limit = config.summaryOutputLimit {
+            let official = config.type.requiresHTTPSForOfficialEndpoint(baseURL: config.baseURL)
+            body[official ? "max_completion_tokens" : "max_tokens"] = limit
         }
 
         return body
@@ -296,23 +309,24 @@ actor APIService {
             "model": config.selectedModel,
             "messages": requestMessages(from: messages),
             "stream": true,
-            "include_reasoning": true,
             "temperature": 0.9
         ]
 
-        if let isEnabled = config.thinkingEffort.thinkingEnabledValue {
-            body["reasoning"] = ["enabled": isEnabled]
-        } else if let effort = config.thinkingEffort.reasoningEffortValue {
+        if let effort = config.thinkingEffort.reasoningEffortValue {
             body["reasoning"] = ["effort": effort]
+        }
+        if let limit = config.summaryOutputLimit {
+            body["max_tokens"] = limit
+            body["temperature"] = 0.2
         }
 
         return body
     }
 
-    private static func requestMessages(from messages: [ChatPayloadMessage]) -> [[String: String]] {
+    private static func requestMessages(from messages: [ChatPayloadMessage]) -> [[String: Any]] {
         messages.compactMap { message in
             guard !message.role.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-            return ["role": message.role, "content": message.content]
+            return ["role": message.role, "content": message.requestContent]
         }
     }
 
@@ -350,12 +364,13 @@ actor APIService {
         to resultParts: inout [String],
         onStream: ((String) -> Void)?,
         replyByteCount: inout Int,
-        maximumReplyBytes: Int
+        maximumReplyBytes: Int,
+        requireComplete: Bool = false
     ) throws -> Bool {
         let normalized = eventData.trimmingCharacters(in: .whitespacesAndNewlines)
         if normalized == "[DONE]" { return true }
         if normalized.isEmpty { return false }
-        try validateEvent(normalized)
+        try validateEvent(normalized, requireComplete: requireComplete)
 
         guard
             let jsonData = normalized.data(using: .utf8),
@@ -394,16 +409,20 @@ actor APIService {
         thinkingClosed: inout Bool,
         onStream: ((String) -> Void)?,
         replyByteCount: inout Int,
-        maximumReplyBytes: Int
+        maximumReplyBytes: Int,
+        requireComplete: Bool = false
     ) throws -> Bool {
         let normalized = eventData.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalized == "[DONE]" { return true }
         if normalized.isEmpty { return false }
-        try validateEvent(normalized)
-        guard let jsonData = normalized.data(using: .utf8) else { return false }
-
-        let parsed = parseOpenRouterStreamDelta(from: jsonData)
-        if !parsed.reasoning.isEmpty {
+        let parsed: (content: [String], reasoning: [String], didFinish: Bool)
+        if normalized == "[DONE]" {
+            parsed = ([], [], true)
+        } else {
+            parsed = parseOpenRouterStreamDelta(from: try validateEvent(normalized, requireComplete: requireComplete))
+        }
+        // The chat parser accepts a single leading thinking block. Once any
+        // answer text has started, later reasoning must never become answer text.
+        if !thinkingClosed && !parsed.reasoning.isEmpty {
             if !thinkingOpened {
                 try accountForReply("<think>", byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
                 resultParts.append("<think>")
@@ -417,25 +436,18 @@ actor APIService {
             }
         }
 
-        if !parsed.content.isEmpty {
-            if thinkingOpened && !thinkingClosed {
+        if !thinkingClosed && (!parsed.content.isEmpty || parsed.didFinish) {
+            if thinkingOpened {
                 try accountForReply("</think>", byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
                 resultParts.append("</think>")
                 onStream?("</think>")
-                thinkingClosed = true
             }
-            for contentChunk in parsed.content {
-                try accountForReply(contentChunk, byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
-                resultParts.append(contentChunk)
-                onStream?(contentChunk)
-            }
-        }
-
-        if parsed.didFinish && thinkingOpened && !thinkingClosed {
-            try accountForReply("</think>", byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
-            resultParts.append("</think>")
-            onStream?("</think>")
             thinkingClosed = true
+        }
+        for contentChunk in parsed.content {
+            try accountForReply(contentChunk, byteCount: &replyByteCount, maximumByteCount: maximumReplyBytes)
+            resultParts.append(contentChunk)
+            onStream?(contentChunk)
         }
         return parsed.didFinish
     }
@@ -446,14 +458,21 @@ actor APIService {
         byteCount += addedBytes
     }
 
-    private static func validateEvent(_ event: String) throws {
+    @discardableResult
+    private static func validateEvent(_ event: String, requireComplete: Bool) throws -> [String: Any] {
         guard let data = event.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw APIStreamError.malformedEvent
         }
         let choices = root["choices"] as? [[String: Any]] ?? []
         let hasError = root["error"].map { !($0 is NSNull) } ?? false
-        guard hasError || choices.contains(where: { ($0["finish_reason"] as? String) == "error" }) else { return }
+        if requireComplete, choices.contains(where: {
+            guard let reason = $0["finish_reason"] as? String else { return false }
+            return !["stop", "end_turn", "error"].contains(reason)
+        }) {
+            throw ChatCompactionError.invalidSummary
+        }
+        guard hasError || choices.contains(where: { ($0["finish_reason"] as? String) == "error" }) else { return root }
         let error = root["error"] as? [String: Any]
         let statusCode = (error?["code"] as? Int) ?? (error?["code"] as? String).flatMap(Int.init)
         // Server messages may contain reflected prompts or credentials. Only
@@ -461,17 +480,8 @@ actor APIService {
         throw APIStreamError.providerFailure(statusCode: statusCode)
     }
 
-    private static func parseOpenRouterStreamDelta(from data: Data) -> (content: [String], reasoning: [String], didFinish: Bool) {
-        guard
-            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let choices = root["choices"] as? [[String: Any]]
-        else {
-            if let chunk = try? JSONDecoder().decode(OpenAIStreamChunk.self, from: data),
-               let content = chunk.choices.first?.delta.content, !content.isEmpty {
-                return ([content], [], false)
-            }
-            return ([], [], false)
-        }
+    private static func parseOpenRouterStreamDelta(from root: [String: Any]) -> (content: [String], reasoning: [String], didFinish: Bool) {
+        let choices = root["choices"] as? [[String: Any]] ?? []
 
         var contentParts: [String] = []
         var reasoningParts: [String] = []
@@ -490,14 +500,15 @@ actor APIService {
 
             // Some providers expose both keys simultaneously with overlapping text.
             // Prefer the direct `reasoning` payload and only fallback to details.
-            if let reasoning = delta["reasoning"] {
-                reasoningParts.append(contentsOf: stringParts(from: reasoning))
-            } else if let reasoningDetails = delta["reasoning_details"] {
+            let reasoning = delta["reasoning"].map { stringParts(from: $0) } ?? []
+            if reasoning.isEmpty, let reasoningDetails = delta["reasoning_details"] {
                 reasoningParts.append(contentsOf: stringParts(from: reasoningDetails))
+            } else {
+                reasoningParts.append(contentsOf: reasoning)
             }
         }
 
-        return (deduplicatedAdjacent(parts: contentParts), deduplicatedAdjacent(parts: reasoningParts), didFinish)
+        return (contentParts, reasoningParts, didFinish)
     }
 
     private static func stringParts(from value: Any) -> [String] {
@@ -528,42 +539,4 @@ actor APIService {
         return []
     }
 
-    private static func deduplicatedAdjacent(parts: [String]) -> [String] {
-        guard !parts.isEmpty else { return [] }
-
-        var result: [String] = []
-        result.reserveCapacity(parts.count)
-
-        for part in parts where !part.isEmpty {
-            if result.last == part { continue }
-            result.append(part)
-        }
-
-        return result
-    }
-}
-
-// MARK: - Response Models
-struct OpenAIResponse: Codable {
-    struct Choice: Codable {
-        struct Message: Codable {
-            let role: String
-            let content: String
-        }
-        let index: Int
-        let message: Message
-        let finish_reason: String
-    }
-
-    struct Usage: Codable {
-        let prompt_tokens: Int
-        let completion_tokens: Int
-        let total_tokens: Int
-    }
-
-    let id: String
-    let object: String
-    let created: Int
-    let choices: [Choice]
-    let usage: Usage
 }

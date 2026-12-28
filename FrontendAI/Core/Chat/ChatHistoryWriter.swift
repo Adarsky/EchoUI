@@ -11,6 +11,7 @@ enum ChatHistoryWriter {
         hasPersonaOverride: Bool,
         context: ModelContext,
         createEmptyHistory: Bool = false,
+        uploads: [ChatUpload] = [],
         saveContext: (ModelContext) throws -> Void = { try $0.save() }
     ) throws -> ChatHistory? {
         let persistableMessages = messages.filter(\.hasPersistableVariant)
@@ -28,7 +29,7 @@ enum ChatHistoryWriter {
             for entity in history?.messages ?? [] {
                 existingEntitiesByID[entity.id] = entity
             }
-            let entities = persistableMessages.enumerated().compactMap { index, message -> ChatMessageEntity? in
+            let entities = try persistableMessages.enumerated().compactMap { index, message -> ChatMessageEntity? in
                 guard let values = message.persistenceValues(includeVariants: !message.isUser) else { return nil }
                 let entity = existingEntitiesByID[message.id] ?? ChatMessageEntity(
                     id: message.id, text: values.text, isUser: message.isUser, index: index
@@ -41,11 +42,16 @@ enum ChatHistoryWriter {
                 entity.isGreeting = message.isGreeting
                 entity.messageFormatVersion = values.messageFormatVersion
                 entity.variantFailureData = values.variantFailureData
+                if !message.attachments.isEmpty, entity.attachmentIndex == nil {
+                    guard message.attachments == uploads.map(\.file) else { throw AttachmentError.unavailable }
+                    try entity.attach(uploads)
+                }
                 return entity
             }
 
             let savedHistory: ChatHistory
             if let history {
+                try history.invalidateEditedCheckpoint(in: persistableMessages)
                 history.branchPointMessageID = retainedBranchPointID
                 if history.parentHistoryID != nil, history.branchedAt == nil {
                     history.branchedAt = history.date
@@ -75,6 +81,7 @@ enum ChatHistoryWriter {
     private struct Snapshot {
         let history: ChatHistory
         let historyID: UUID?
+        let contextMemoryData: Data?
         let branchedAt: Date?
         let branchPointMessageID: UUID?
         let date: Date
@@ -85,6 +92,7 @@ enum ChatHistoryWriter {
         init(_ history: ChatHistory) {
             self.history = history
             historyID = history.historyID
+            contextMemoryData = history.contextMemoryData
             branchedAt = history.branchedAt
             branchPointMessageID = history.branchPointMessageID
             date = history.date
@@ -95,6 +103,7 @@ enum ChatHistoryWriter {
 
         func restore() {
             history.historyID = historyID
+            history.contextMemoryData = contextMemoryData
             history.branchedAt = branchedAt
             history.branchPointMessageID = branchPointMessageID
             history.date = date

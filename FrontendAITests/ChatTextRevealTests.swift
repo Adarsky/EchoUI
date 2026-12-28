@@ -74,7 +74,8 @@ struct ChatTextRevealTests {
 
     @Test @MainActor
     func nativeTextFadesFreshRangesWithoutDisablingSelection() throws {
-        let view = ChatMarkdownTextView(usingTextLayoutManager: true)
+        let view = ChatMarkdownParagraphView().textView
+        #expect(view.textLayoutManager != nil)
         view.frame = CGRect(x: 0, y: 0, width: 300, height: 100)
         view.isEditable = false
         view.isSelectable = true

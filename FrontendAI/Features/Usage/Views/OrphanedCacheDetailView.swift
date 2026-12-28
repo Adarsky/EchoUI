@@ -27,7 +27,7 @@ struct OrphanedCacheDetailView: View {
                 .listRowInsets(UsageStyle.rowInsets)
             }
             Section {
-                ForEach(row.histories.sorted { $0.date > $1.date }) { history in
+                ForEach(row.histories) { history in
                     VStack(alignment: .leading, spacing: UsageStyle.compactSpacing) {
                         Text(history.date.formatted(date: .abbreviated, time: .shortened))
                             .font(.headline)

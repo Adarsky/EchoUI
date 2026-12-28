@@ -94,7 +94,7 @@ struct FoldersSettingsSheet: View {
                     bots: accessibleBots,
                     folder: folder,
                     onSave: { name, symbolName, colorName, hidesFromAllChats, botIDStrings in
-                        updateFolder(
+                        try updateFolder(
                             folder,
                             name: name,
                             symbolName: symbolName,
@@ -106,12 +106,7 @@ struct FoldersSettingsSheet: View {
                 )
             }
         }
-        .alert("Could Not Update Folder", isPresented: Binding(
-            get: { folderError != nil },
-            set: { if !$0 { folderError = nil } }
-        )) { } message: {
-            Text(folderError ?? "")
-        }
+        .folderErrorAlert($folderError)
         .onChange(of: privateChatAccess.isUnlocked) { _, isUnlocked in
             if !isUnlocked {
                 editingFolder = nil
@@ -156,16 +151,9 @@ struct FoldersSettingsSheet: View {
     }
 
     private func folderCount(_ folder: ChatFolder?) -> Int {
-        guard let folder else {
-            return PrivateChatVisibility.visibleBots(
-                from: bots,
-                folders: folders,
-                foldersEnabled: true,
-                selectedFolderID: ChatFolder.allFolderID,
-                unlockedPrivateFolderID: nil
-            ).count
-        }
-        return accessibleBots.filter { folder.contains(botID: $0.id) }.count
+        PrivateChatVisibility.activeFolderCount(
+            folder, bots: bots, folders: folders, isUnlocked: privateChatAccess.isUnlocked
+        )
     }
 
     private func requestEditFolder(_ folder: ChatFolder) {
@@ -192,7 +180,7 @@ struct FoldersSettingsSheet: View {
         }
     }
 
-    private func createFolder(name: String, symbolName: String, colorName: String, hidesFromAllChats: Bool, botIDStrings: [String]) {
+    private func createFolder(name: String, symbolName: String, colorName: String, hidesFromAllChats: Bool, botIDStrings: [String]) throws {
         let folder = ChatFolder(
             name: name,
             symbolName: symbolName,
@@ -202,7 +190,7 @@ struct FoldersSettingsSheet: View {
             sortIndex: (folders.map(\.sortIndex).max() ?? -1) + 1
         )
         modelContext.insert(folder)
-        saveFolders()
+        try saveFolderChanges(in: modelContext)
         previewSelectedFolderID = folder.id.uuidString
     }
 
@@ -213,26 +201,22 @@ struct FoldersSettingsSheet: View {
         colorName: String,
         hidesFromAllChats: Bool,
         botIDStrings: [String]
-    ) {
-        guard privateChatAccess.canModify(folder) else { return }
+    ) throws {
+        guard privateChatAccess.canModify(folder) else { throw CocoaError(.fileWriteNoPermission) }
         ChatFolderOrganization.replaceMembers(of: folder, with: botIDStrings, bots: bots, folders: folders)
         folder.name = ChatFolder.clampedName(name)
         folder.symbolName = symbolName
         folder.colorName = ChatFolderColor(rawValue: colorName)?.rawValue ?? ChatFolderColor.defaultValue.rawValue
         folder.hidesFromAllChats = hidesFromAllChats
         folder.updatedAt = .now
-        saveFolders()
+        try saveFolderChanges(in: modelContext)
     }
 
     private func deleteFolder(_ folder: ChatFolder) {
         guard privateChatAccess.canModify(folder) else { return }
-        if previewSelectedFolderID == folder.id.uuidString {
-            previewSelectedFolderID = ChatFolder.allFolderID
-        }
         ChatFolderOrganization.replaceMembers(of: folder, with: [], bots: bots, folders: folders)
         modelContext.delete(folder)
-        saveFolders()
-        folderFeedback(.warning)
+        saveFolders(feedback: .warning)
     }
 
     private func moveFolders(from source: IndexSet, to destination: Int) {
@@ -245,9 +229,12 @@ struct FoldersSettingsSheet: View {
         saveFolders()
     }
 
-    private func saveFolders() {
-        try? modelContext.save()
-        folderFeedback(.success)
+    private func saveFolders(feedback: ChatFolderFeedbackKind = .success) {
+        do {
+            try saveFolderChanges(in: modelContext, feedback: feedback)
+        } catch {
+            folderError = error.localizedDescription
+        }
     }
 }
 
@@ -257,7 +244,7 @@ struct ChatFolderAssignmentSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(PrivateChatAccess.self) private var privateChatAccess
-    @State private var authenticationError: String?
+    @State private var folderError: String?
     @Query(sort: [SortDescriptor(\ChatFolder.sortIndex), SortDescriptor(\ChatFolder.name)]) private var folders: [ChatFolder]
     @Query private var bots: [BotModel]
 
@@ -306,30 +293,27 @@ struct ChatFolderAssignmentSheet: View {
                 }
             }
         }
-        .alert("Private Folder Locked", isPresented: Binding(
-            get: { authenticationError != nil },
-            set: { if !$0 { authenticationError = nil } }
-        )) { } message: {
-            Text(authenticationError ?? "")
-        }
+        .folderErrorAlert($folderError)
     }
 
     private func toggle(_ folder: ChatFolder) async {
-        if !privateChatAccess.canModify(folder) {
-            do {
+        do {
+            if !privateChatAccess.canModify(folder) {
                 guard try await privateChatAccess.authorize() else { return }
-            } catch {
-                authenticationError = error.localizedDescription
+            }
+            guard privateChatAccess.canModify(folder),
+                  PrivateChatVisibility.canAccess(botID: bot.id, folders: folders, isUnlocked: privateChatAccess.isUnlocked) else {
                 return
             }
+            let id = ChatFolder.storageID(for: bot.id)
+            let memberIDs = folder.contains(botID: bot.id)
+                ? folder.botIDStrings.filter { $0 != id }
+                : folder.botIDStrings + [id]
+            ChatFolderOrganization.replaceMembers(of: folder, with: memberIDs, bots: bots, folders: folders)
+            try saveFolderChanges(in: modelContext, feedback: .selection)
+        } catch {
+            folderError = error.localizedDescription
         }
-        let id = ChatFolder.storageID(for: bot.id)
-        let memberIDs = folder.contains(botID: bot.id)
-            ? folder.botIDStrings.filter { $0 != id }
-            : folder.botIDStrings + [id]
-        ChatFolderOrganization.replaceMembers(of: folder, with: memberIDs, bots: bots, folders: folders)
-        try? modelContext.save()
-        folderFeedback(.selection)
     }
 }
 
@@ -337,9 +321,10 @@ private struct ChatFolderEditorSheet: View {
     let title: String
     let bots: [BotModel]
     let folder: ChatFolder?
-    let onSave: (String, String, String, Bool, [String]) -> Void
+    let onSave: (String, String, String, Bool, [String]) throws -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var folderError: String?
     @State private var name: String
     @State private var symbolName: String
     @State private var colorName: String
@@ -350,7 +335,7 @@ private struct ChatFolderEditorSheet: View {
         title: String,
         bots: [BotModel],
         folder: ChatFolder?,
-        onSave: @escaping (String, String, String, Bool, [String]) -> Void
+        onSave: @escaping (String, String, String, Bool, [String]) throws -> Void
     ) {
         self.title = title
         self.bots = bots
@@ -399,7 +384,7 @@ private struct ChatFolderEditorSheet: View {
                 Section {
                     Toggle("Hide from All Chats", isOn: $hidesFromAllChats)
                 } footer: {
-                    Text("When enabled, characters in this folder are hidden from All Chats. Characters in Private folders always stay hidden from All Chats.")
+                    Text("Name the folder “Private” to require biometric authentication and hide its chats from All Chats. The Lock icon is decorative. Renaming a Private folder removes its protection.")
                 }
 
                 Section {
@@ -455,6 +440,7 @@ private struct ChatFolderEditorSheet: View {
                 }
             }
         }
+        .folderErrorAlert($folderError)
     }
 
     private var trimmedName: String {
@@ -486,9 +472,12 @@ private struct ChatFolderEditorSheet: View {
     }
 
     private func save() {
-        onSave(trimmedName, symbolName, colorName, hidesFromAllChats, Array(selectedBotIDStrings).sorted())
-        folderFeedback(.success)
-        dismiss()
+        do {
+            try onSave(trimmedName, symbolName, colorName, hidesFromAllChats, Array(selectedBotIDStrings).sorted())
+            dismiss()
+        } catch {
+            folderError = error.localizedDescription
+        }
     }
 }
 
@@ -526,10 +515,48 @@ private enum ChatFolderSymbol {
         case "network":
             return "API"
         case "lock":
-            return "Private"
+            return "Lock"
         default:
             return "Folder"
         }
+    }
+}
+
+private extension View {
+    func folderErrorAlert(_ error: Binding<String?>) -> some View {
+        alert("Could Not Update Folder", isPresented: Binding(
+            get: { error.wrappedValue != nil },
+            set: { if !$0 { error.wrappedValue = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(error.wrappedValue ?? "")
+        }
+    }
+}
+
+extension PrivateChatVisibility {
+    static func activeFolderCount(
+        _ folder: ChatFolder?, bots: [BotModel], folders: [ChatFolder], isUnlocked: Bool
+    ) -> Int {
+        visibleBots(
+            from: bots.filter { !$0.isArchived },
+            folders: folders,
+            foldersEnabled: true,
+            selectedFolderID: folder?.id.uuidString ?? ChatFolder.allFolderID,
+            unlockedPrivateFolderID: isUnlocked ? folder?.id.uuidString : nil
+        ).count
+    }
+}
+
+@MainActor
+private func saveFolderChanges(in context: ModelContext, feedback: ChatFolderFeedbackKind = .success) throws {
+    do {
+        try context.save()
+        folderFeedback(feedback)
+    } catch {
+        context.rollback()
+        throw error
     }
 }
 

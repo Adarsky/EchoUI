@@ -5,6 +5,7 @@ import UIKit
 struct ScrollingTextEditor: UIViewRepresentable {
     @Binding var text: String
     let title: String
+    var allowsChatFormatting = false
 
     func makeCoordinator() -> Coordinator {
         Coordinator(text: $text)
@@ -31,6 +32,7 @@ struct ScrollingTextEditor: UIViewRepresentable {
     func updateUIView(_ textView: EditorTextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.text = $text
+        textView.allowsChatFormatting = allowsChatFormatting
         textView.accessibilityLabel = title
 
         // A binding echo must never replace the document: doing so resets native

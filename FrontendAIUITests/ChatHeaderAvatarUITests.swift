@@ -2,6 +2,33 @@ import XCTest
 
 final class ChatHeaderAvatarUITests: XCTestCase {
     @MainActor
+    func testProfileSitsNextToTheBackButton() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--branching-chat-ui-testing", "--chat-reopened-story", "--chat-header-avatar"]
+        app.launch()
+        app.buttons["Open chat"].tap()
+
+        let profile = app.buttons["chat.header.profile"]
+        let back = app.navigationBars.buttons["BackButton"]
+        XCTAssertTrue(profile.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(back.isHittable)
+        attachScreenshot(app, name: "Chat header beside Back")
+        XCTAssertGreaterThan(profile.frame.width, 100, "Allow room for both the avatar and name")
+        let gap = profile.frame.minX - back.frame.maxX
+        XCTAssertEqual(gap, 20, accuracy: 1)
+        let newChat = app.buttons["New Chat"]
+        XCTAssertTrue(newChat.isHittable)
+        XCTAssertLessThan(profile.frame.maxX, newChat.frame.minX)
+        profile.tap()
+        XCTAssertTrue(app.buttons["character.avatar"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons["BackButton"].tap()
+        XCTAssertTrue(profile.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        back.tap()
+        XCTAssertTrue(app.buttons["Open chat"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testHeaderReflectsGenerationUntilStopped() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -15,7 +42,6 @@ final class ChatHeaderAvatarUITests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(avatar.waitForExistence(timeout: 5))
         XCTAssertEqual(avatar.label, "Bot")
-        // The short profile label should hug its content inside the principal toolbar item.
         XCTAssertLessThan(avatar.frame.width, app.frame.width / 2)
         XCTAssertFalse(generatingAvatar.exists)
         let idleValue = avatar.value as? String

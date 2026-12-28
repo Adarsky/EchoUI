@@ -26,6 +26,7 @@ struct FrontendAIApp: App {
                     )
                     .environmentObject(apiManager)
                     .environment(personaManager)
+                    .modifier(LaunchReveal(enabled: recoveryNotice == nil))
                 case let .failed(failure):
                     StoreStartupFailureView(failure: failure)
                 case .protectedDataUnavailable:
@@ -58,6 +59,10 @@ struct FrontendAIApp: App {
         storeBootstrap = .loading
         Task {
             let result = await StoreBootstrapWorker.shared.bootstrap()
+            if case let .ready(_, notice) = result, notice?.didRestoreBackup == true {
+                // Preferences may have changed since the app initialized.
+                personaManager = PersonaManager()
+            }
             // The device may have locked while file access or migration was in progress.
             storeBootstrap = StoreBootstrap.isProtectedDataAvailable ? result : .protectedDataUnavailable
             isBootstrapping = false
@@ -83,7 +88,9 @@ private struct FrontendAIAppRoot: View {
     var body: some View {
         Group {
             #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("--character-editor-ui-testing") {
+            if ProcessInfo.processInfo.arguments.contains("--stories-ui-testing") {
+                StoriesUITestHost()
+            } else if ProcessInfo.processInfo.arguments.contains("--character-editor-ui-testing") {
                 CharacterEditorUITestHost()
             } else if ProcessInfo.processInfo.arguments.contains("--personas-ui-testing") {
                 PersonasUITestHost()
@@ -238,9 +245,22 @@ enum StoreBackupManager {
             .appendingPathComponent("StoreBackups", isDirectory: true)
     }
 
-    static func backupStoreFiles(at storeURL: URL, date: Date = Date()) throws -> URL {
+    static func backupStoreFiles(
+        at storeURL: URL, date: Date = Date(), preferences: BackupPreferences? = nil
+    ) throws -> URL {
         let fileManager = FileManager.default
         let backupsRoot = backupsRootURL(for: storeURL)
+        let root = storeURL.deletingLastPathComponent()
+        let drafts = ChatDraftStore.directory(in: root)
+        var folders: [URL] = []
+        if fileManager.fileExists(atPath: drafts.path) {
+            _ = try ChatDraftStore.validatedFiles(in: drafts)
+            folders.append(drafts)
+        }
+        if preferences != nil, fileManager.fileExists(atPath: AppBackupFiles.appearance(in: root).path) {
+            _ = try AppBackupFiles.wallpaperPaths(in: root)
+            folders.append(AppBackupFiles.appearance(in: root))
+        }
 
         try StoreFileProtectionManager.protectDirectory(backupsRoot, excludeFromDeviceBackup: true)
 
@@ -254,20 +274,28 @@ enum StoreBackupManager {
         // Complete the backup before removing any original file. If the process dies
         // midway through removal, one directory still contains the complete old store.
         do {
+            if let preferences { try AppBackupFiles.write(preferences, in: backupDirectory) }
             for sourceURL in originals {
                 let destinationURL = backupDirectory.appendingPathComponent(sourceURL.lastPathComponent)
-                try fileManager.copyItem(at: sourceURL, to: destinationURL)
-                try StoreFileProtectionManager.protectItem(destinationURL)
+                try PortableStoreBackup.copyStoreFile(from: sourceURL, to: destinationURL)
             }
         } catch {
             try? fileManager.removeItem(at: backupDirectory)
             throw error
         }
         do {
+            for folder in folders {
+                let archived = backupDirectory.appendingPathComponent(folder.lastPathComponent)
+                try fileManager.moveItem(at: folder, to: archived)
+                try StoreFileProtectionManager.protectContentsRecursively(at: archived)
+            }
             for sourceURL in originals { try fileManager.removeItem(at: sourceURL) }
         } catch {
             for sourceURL in originals where !fileManager.fileExists(atPath: sourceURL.path) {
                 try fileManager.copyItem(at: backupDirectory.appendingPathComponent(sourceURL.lastPathComponent), to: sourceURL)
+            }
+            for folder in folders where !fileManager.fileExists(atPath: folder.path) {
+                try fileManager.moveItem(at: backupDirectory.appendingPathComponent(folder.lastPathComponent), to: folder)
             }
             throw error
         }
@@ -308,15 +336,7 @@ enum StoreRecoveryManager {
 
         let backupsRootURL = StoreBackupManager.backupsRootURL(for: storeURL)
         let backupDirectories = backupDirectories(in: backupsRootURL, fileManager: fileManager)
-            .map { directoryURL in
-                StoreBackupSnapshot(
-                    url: directoryURL,
-                    files: StoreBackupManager.storeFileURLs(for: storeURL)
-                        .map { directoryURL.appendingPathComponent($0.lastPathComponent) }
-                        .map { StoreRecoveryFileSnapshot(url: $0) }
-                        .filter(\.exists)
-                )
-            }
+            .map { backupSnapshot(in: $0, storeURL: storeURL) }
             .filter { !$0.files.isEmpty }
 
         return StoreRecoverySnapshot(
@@ -331,6 +351,23 @@ enum StoreRecoveryManager {
 
     static func scheduleRestore(_ backup: StoreBackupSnapshot, defaults: UserDefaults = .standard) {
         defaults.set(backup.url.lastPathComponent, forKey: pendingRestoreBackupNameKey)
+    }
+
+    static func backupSnapshot(in directory: URL, storeURL: URL) -> StoreBackupSnapshot {
+        let drafts = (try? ChatDraftStore.validatedFiles(in: ChatDraftStore.directory(in: directory))) ?? []
+        let preferences = StoreRecoveryFileSnapshot(url: directory.appendingPathComponent(AppBackupFiles.preferencesName))
+        let wallpapers = (try? AppBackupFiles.wallpaperPaths(in: directory)) ?? []
+        return StoreBackupSnapshot(
+            url: directory,
+            files: StoreBackupManager.storeFileURLs(for: storeURL)
+                .map { directory.appendingPathComponent($0.lastPathComponent) }
+                .map { StoreRecoveryFileSnapshot(url: $0) }
+                .filter(\.exists),
+            draftByteCount: drafts.reduce(0) { $0 + StoreRecoveryFileSnapshot(url: $1).byteCount },
+            appDataByteCount: preferences.exists ? wallpapers.reduce(preferences.byteCount) {
+                $0 + StoreRecoveryFileSnapshot(url: directory.appendingPathComponent($1)).byteCount
+            } : nil
+        )
     }
 
     @discardableResult
@@ -351,26 +388,58 @@ enum StoreRecoveryManager {
             throw StoreRecoveryError.backupNotFound(backupName)
         }
 
+        try StoreBackupCleanup.validateDirectory(backupURL, storeURL: storeURL)
+        let isFull = fileManager.fileExists(atPath: backupURL.appendingPathComponent(AppBackupFiles.preferencesName).path)
+        let preferences = isFull ? try AppBackupFiles.preferences(in: backupURL) : nil
         let validatedStore = try StoreBackupValidation.preparedCopy(
             of: backupURL.appendingPathComponent(storeURL.lastPathComponent)
         )
-        defer { try? fileManager.removeItem(at: validatedStore.deletingLastPathComponent()) }
-        let currentBackupURL = try StoreBackupManager.backupStoreFiles(at: storeURL)
+        let staging = validatedStore.deletingLastPathComponent()
+        defer { try? fileManager.removeItem(at: staging) }
+
+        // Drafts belong to the exact database they were captured with. Full
+        // backups also replace the wallpaper folder, even when it was empty.
+        let root = storeURL.deletingLastPathComponent()
+        var folders = [ChatDraftStore.directory(in: backupURL)]
+        if isFull { folders.append(AppBackupFiles.appearance(in: backupURL)) }
+        for source in folders where fileManager.fileExists(atPath: source.path) {
+            let staged = staging.appendingPathComponent(source.lastPathComponent)
+            try fileManager.copyItem(at: source, to: staged)
+            try StoreFileProtectionManager.protectContentsRecursively(at: staged)
+        }
+        let currentBackupURL = try StoreBackupManager.backupStoreFiles(
+            at: storeURL, preferences: isFull ? try BackupPreferences.capture(defaults: defaults) : nil
+        )
         do {
-            try fileManager.copyItem(at: validatedStore, to: storeURL)
+            try fileManager.moveItem(at: validatedStore, to: storeURL)
             try StoreFileProtectionManager.protectItem(storeURL)
+            for folder in folders {
+                let staged = staging.appendingPathComponent(folder.lastPathComponent)
+                if fileManager.fileExists(atPath: staged.path) {
+                    try fileManager.moveItem(at: staged, to: root.appendingPathComponent(folder.lastPathComponent))
+                }
+            }
         } catch {
-            // No SwiftData container is open here. Restore the original store and sidecars
-            // together if installing the already-validated replacement fails.
+            // No SwiftData container is open. Put the original files back as
+            // a set. Preferences are applied only after every move succeeds.
             for file in StoreBackupManager.storeFileURLs(for: storeURL) {
                 if fileManager.fileExists(atPath: file.path) { try fileManager.removeItem(at: file) }
                 let original = currentBackupURL.appendingPathComponent(file.lastPathComponent)
                 if fileManager.fileExists(atPath: original.path) {
-                    try fileManager.copyItem(at: original, to: file)
+                    try PortableStoreBackup.copyStoreFile(from: original, to: file)
                 }
+            }
+            for folder in folders {
+                let active = root.appendingPathComponent(folder.lastPathComponent)
+                let archived = currentBackupURL.appendingPathComponent(folder.lastPathComponent)
+                if fileManager.fileExists(atPath: active.path) { try fileManager.removeItem(at: active) }
+                if fileManager.fileExists(atPath: archived.path) { try fileManager.moveItem(at: archived, to: active) }
             }
             throw error
         }
+
+        APIServer.disableUnboundKeychainMigration(defaults: defaults)
+        preferences?.apply(to: defaults)
 
         return StoreRecoveryNotice(
             backupDirectory: backupURL,
@@ -409,6 +478,9 @@ struct StoreRecoverySnapshot: Sendable {
 struct StoreBackupSnapshot: Identifiable, Sendable {
     let url: URL
     let files: [StoreRecoveryFileSnapshot]
+    var draftByteCount: Int64 = 0
+    var appDataByteCount: Int64?
+    var includesAppData: Bool { appDataByteCount != nil }
 
     var id: String {
         url.path
@@ -419,7 +491,7 @@ struct StoreBackupSnapshot: Identifiable, Sendable {
     }
 
     var totalByteCount: Int64 {
-        files.reduce(0) { $0 + $1.byteCount }
+        files.reduce(draftByteCount + (appDataByteCount ?? 0)) { $0 + $1.byteCount }
     }
 
     var modifiedAt: Date {

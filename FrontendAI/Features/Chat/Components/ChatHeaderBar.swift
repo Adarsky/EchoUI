@@ -1,22 +1,33 @@
 import SwiftUI
 
-struct ChatHeaderBar: View {
+struct ChatHeaderBar: ToolbarContent {
     let bot: Bot
     let isGenerating: Bool
     @Binding var showCharacterProfile: Bool
+    var maxWidth: CGFloat = 220
 
-    var body: some View {
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            profileButton
+                .padding(.leading, 4)
+        }
+        .sharedBackgroundVisibility(.hidden)
+    }
+
+    private var profileButton: some View {
         let photo = bot.avatarData.flatMap { UIImage(data: $0) }
-        Button { showCharacterProfile = true } label: {
-            HStack(spacing: 4) {
+        return Button { showCharacterProfile = true } label: {
+            HStack(spacing: 8) {
                 avatar(photo: photo)
                     .modifier(ChatAvatarGlass(isGenerating: isGenerating, hasPhoto: photo != nil))
-                    .frame(width: max(44, ChatAvatarGlass.canvasDiameter(for: ChatAvatarGlass.photoDiameter) + 4),
-                           height: max(44, ChatAvatarGlass.photoDiameter))
+                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityHidden(true)
 
                 ChatHeaderName(name: bot.name, isGenerating: isGenerating)
             }
+            // A leading toolbar item can otherwise compress the name down to zero width.
+            .frame(maxWidth: maxWidth, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -44,18 +55,21 @@ struct ChatHeaderBar: View {
 }
 
 #Preview("Generating") {
-    ChatHeaderBar(
-        bot: Bot(
-            name: "Assistant",
-            avatarSystemName: "circle.circle.fill",
-            iconColor: .blue,
-            subtitle: "Ready to help",
-            date: "Today",
-            isPinned: false,
-            greeting: "Hi!",
-            avatarData: UIImage(resource: .appIconPreview).pngData()
-        ),
-        isGenerating: true,
-        showCharacterProfile: .constant(false)
+    let bot = Bot(
+        name: "Assistant",
+        avatarSystemName: "circle.circle.fill",
+        iconColor: .blue,
+        subtitle: "Ready to help",
+        date: "Today",
+        isPinned: false,
+        greeting: "Hi!",
+        avatarData: UIImage(resource: .appIconPreview).pngData()
     )
+    NavigationStack {
+        Color.clear
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ChatHeaderBar(bot: bot, isGenerating: true, showCharacterProfile: .constant(false))
+            }
+    }
 }

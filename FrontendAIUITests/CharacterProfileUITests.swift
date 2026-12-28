@@ -26,6 +26,98 @@ final class CharacterProfileUITests: XCTestCase {
     }
 
     @MainActor
+    func testHistoryRendersMarkdownAndOpensFormattedConversation() {
+        let app = launchProfile(arguments: ["--history-markdown"])
+        app.buttons["History"].tap()
+        let row = app.buttons.containing(.staticText, identifier: "Plan a weekend in Rome").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.staticTexts["Luna: Start at the Pantheon, then walk to Piazza Navona."].exists)
+        attachScreenshot(app, name: "Formatted conversation history")
+        row.tap()
+        XCTAssertTrue(app.buttons["chat.header.profile"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars["History"].exists)
+    }
+
+    @MainActor
+    func testCurrentAPIShowsServerModelAndThinkingEffort() {
+        let app = launchProfile(arguments: ["--profile-openrouter"])
+        app.swipeUp()
+        let model = app.buttons["character.api-model"]
+        let effort = app.buttons["character.thinking-effort-picker"]
+        attachScreenshot(app, name: "Current API with OpenRouter")
+        XCTAssertTrue(app.staticTexts["openrouter.ai"].exists)
+        XCTAssertTrue(model.label.contains("deepseek/deepseek-v4-pro-0813"))
+        XCTAssertTrue(effort.label.contains("Thinking Effort"))
+        XCTAssertTrue(effort.label.contains("Medium"))
+        XCTAssertTrue(effort.isHittable)
+        XCTAssertFalse(app.switches["chat.markdown-instructions"].exists)
+        model.tap()
+        XCTAssertTrue(app.navigationBars["Character Model"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testCharacterModelsRefreshAndReplaceTheSavedSnapshot() {
+        let app = launchProfile(arguments: ["--profile-openrouter"])
+        app.swipeUp()
+        let model = app.buttons["character.api-model"]
+        model.tap()
+
+        let first = app.buttons["character.model.sample/release-1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["character.model.sample/old-snapshot"].exists)
+        app.buttons["character.model.refresh"].tap()
+        let next = app.buttons["character.model.sample/release-2"]
+        XCTAssertTrue(next.waitForExistence(timeout: 5))
+        XCTAssertFalse(first.exists)
+        attachScreenshot(app, name: "Refreshed model catalog")
+        next.tap()
+        XCTAssertTrue(model.waitForExistence(timeout: 5))
+        XCTAssertTrue(model.label.contains("sample/release-2"))
+        XCTAssertTrue(app.buttons["character.thinking-effort-picker"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testServerEditorFiltersEffortsAfterSelectingModel() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--character-profile-ui-testing", "--profile-server-editor"]
+        app.launch()
+        let models = app.buttons["api.model"]
+        let efforts = app.buttons["api.thinking-effort"]
+        XCTAssertTrue(models.waitForExistence(timeout: 5))
+        models.tap()
+        app.buttons["Limited"].tap()
+        XCTAssertTrue(efforts.waitForExistence(timeout: 5))
+        efforts.tap()
+        XCTAssertTrue(app.buttons["High"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Low"].exists)
+        XCTAssertFalse(app.buttons["Medium"].exists)
+        XCTAssertFalse(app.buttons["Max"].exists)
+        app.buttons["High"].tap()
+        models.tap()
+        app.buttons["Fixed"].tap()
+        XCTAssertTrue(efforts.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testEffortSliderFollowsModelCapabilities() {
+        let app = launchProfile(arguments: ["--profile-openrouter"])
+        let usage = app.descendants(matching: .any).matching(identifier: "character.token-usage").firstMatch
+        XCTAssertTrue(usage.waitForExistence(timeout: 5))
+        XCTAssertTrue((usage.value as? String)?.contains("32") == true)
+        attachScreenshot(app, name: "Character context usage")
+        app.swipeUp()
+        app.buttons["character.thinking-effort-picker"].tap()
+        let slider = app.descendants(matching: .any).matching(identifier: "character.thinking-effort").firstMatch
+        XCTAssertTrue(slider.isHittable)
+        XCTAssertEqual(slider.value as? String, "Medium")
+        attachScreenshot(app, name: "Thinking effort on first open")
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertEqual(slider.value as? String, "High")
+        slider.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
+        XCTAssertEqual(slider.value as? String, "Default")
+    }
+
+    @MainActor
     func testEffortSliderSavesAcrossProfileVisits() {
         let app = launchProfile()
         let slider = app.descendants(matching: .any).matching(identifier: "character.thinking-effort").firstMatch
@@ -51,7 +143,7 @@ final class CharacterProfileUITests: XCTestCase {
             .press(forDuration: 0.1, thenDragTo: slider.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)))
         XCTAssertEqual(slider.value as? String, "Max")
         slider.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
-        XCTAssertEqual(slider.value as? String, "Instant")
+        XCTAssertEqual(slider.value as? String, "Default")
     }
 
     @MainActor
@@ -71,7 +163,7 @@ final class CharacterProfileUITests: XCTestCase {
                 right.press(forDuration: 0.05, thenDragTo: left, withVelocity: .slow, thenHoldForDuration: 0.05)
             }
         }
-        XCTAssertEqual(slider.value as? String, "Instant")
+        XCTAssertEqual(slider.value as? String, "Default")
     }
 
     @MainActor

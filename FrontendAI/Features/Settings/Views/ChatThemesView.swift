@@ -1,7 +1,10 @@
 import SwiftUI
+import SwiftData
 
 struct ChatThemesView: View {
     @Binding var presets: [ChatAppearancePreset]
+    @Query private var folders: [ChatFolder]
+    @Environment(PrivateChatAccess.self) private var privateChatAccess: PrivateChatAccess?
     let selectedID: UUID?
     let charactersByPreset: [UUID: [BotModel]]
     let currentAppearance: ChatAppearanceSnapshot
@@ -13,8 +16,10 @@ struct ChatThemesView: View {
     @ScaledMetric(relativeTo: .body) private var minimumCardWidth: CGFloat = 100
 
     var body: some View {
+        let visible = PrivateChatVisibility.visibleThemes(from: presets, folders: folders,
+                                                         isUnlocked: privateChatAccess?.isUnlocked == true)
         ScrollView {
-            if presets.isEmpty {
+            if visible.isEmpty {
                 ContentUnavailableView {
                     Label("No Saved Themes", systemImage: "swatchpalette")
                 } actions: {
@@ -24,7 +29,7 @@ struct ChatThemesView: View {
                 .padding(.top, 64)
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: minimumCardWidth), spacing: 12)], alignment: .leading, spacing: 20) {
-                    ForEach(presets) { preset in
+                    ForEach(visible) { preset in
                         Button {
                             editingTheme = preset
                         } label: {
@@ -33,10 +38,8 @@ struct ChatThemesView: View {
                         .buttonStyle(.plain)
                         .accessibilityHint("Edit theme")
                         .accessibilityIdentifier("themeLibrary.edit.\(preset.id)")
-                        .contextMenu {
-                            Button("Edit Theme", systemImage: "pencil") { editingTheme = preset }
-                            Button("Use Theme", systemImage: "checkmark") { onApply(preset) }
-                        }
+                        .modifier(ChatThemeMenu(edit: { editingTheme = preset }, apply: { onApply(preset) },
+                                                delete: { presets = ChatAppearancePresetStore.delete(preset) }))
                     }
                 }
                 .padding(20)
@@ -45,6 +48,9 @@ struct ChatThemesView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("Chat Themes")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: visible.map(\.id)) { _, ids in
+            if let editingTheme, !ids.contains(editingTheme.id) { self.editingTheme = nil }
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Create Theme", systemImage: "plus") { creatingTheme = true }

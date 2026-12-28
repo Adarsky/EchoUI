@@ -107,4 +107,29 @@ struct PreparedChatTests {
         #expect(second.history === empty)
         #expect(second.messages.isEmpty)
     }
+
+    @Test func migratedPresetStaysAssignedToAnEmptyConversationUntilDeletion() async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let context = container.mainContext
+        let first = ChatMessageEntity(text: "First", isUser: true, index: 0)
+        let history = ChatHistory(messages: [first], bot: bot)
+        context.insert(history)
+        try context.save()
+        let legacyID = try #require(ChatAppearanceStore.chatID(botID: bot.id, firstMessageID: first.id))
+        let preset = try #require(ChatAppearancePresetStore.load(defaults: defaults).first)
+        ChatAppearancePresetStore.apply(preset, to: .chat, botID: bot.id, chatID: legacyID, defaults: defaults)
+        let original = try await open()
+        #expect(original.appearance == preset.appearance)
+        #expect(defaults.object(forKey: ChatAppearanceStore.chatOverrideKey(legacyID)) == nil)
+
+        _ = try ChatHistoryWriter.save(messages: [], history: history, bot: bot, personaID: nil,
+                                       hasPersonaOverride: false, context: context)
+        let empty = try await open()
+        #expect(empty.appearance == preset.appearance)
+        let assignments = ChatAppearancePresetStore.characterIDsByPreset(for: [bot.id], context: context, defaults: defaults)
+        #expect(assignments[preset.id] == Set([bot.id]))
+        try ChatHistoryPersistence.deleteAndSave(history, context: context)
+        let remaining = ChatAppearancePresetStore.characterIDsByPreset(for: [bot.id], context: context, defaults: defaults)
+        #expect(remaining[preset.id] == nil)
+    }
 }

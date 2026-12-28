@@ -15,6 +15,7 @@ struct ChatMarkdownBlockView: View, Equatable {
                 .accessibilityAddTraits(.isHeader)
         case .codeBlock(let language):
             ChatMarkdownCodeView(code: block.text, language: language)
+                .chatEmbeddedText()
         case .thematicBreak:
             Rectangle()
                 .fill(.primary.opacity(0.24))
@@ -52,6 +53,7 @@ struct ChatMarkdownBlockView: View, Equatable {
             }
         case .table(let columns):
             ChatMarkdownTableView(rows: block.children, columns: columns)
+                .chatEmbeddedText()
         case .tableHeaderRow, .tableRow:
             children
         @unknown default:

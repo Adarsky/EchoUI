@@ -6,6 +6,45 @@ final class BackupExportUITests: XCTestCase {
     }
 
     @MainActor
+    func testFullExportPasswordOptionsAndDatabaseOnlySelection() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-openRouterBalancePingEnabled", "NO"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Main Menu"].waitForExistence(timeout: 10))
+        app.buttons["Main Menu"].tap()
+        app.buttons["Settings"].tap()
+        let settings = app.buttons["Local data backup"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let full = app.buttons["Export Full Backup"]
+        XCTAssertTrue(full.waitForExistence(timeout: 5))
+        XCTAssertTrue(full.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        full.tap()
+        let password = app.secureTextFields["Backup password"]
+        let confirm = app.secureTextFields["Confirm password"]
+        let submit = app.buttons["Export"]
+        XCTAssertTrue(password.waitForExistence(timeout: 5))
+        XCTAssertTrue(confirm.exists)
+        XCTAssertFalse(submit.isEnabled)
+        password.tap()
+        password.typeText("sample-12345")
+        confirm.tap()
+        confirm.typeText("sample-1234")
+        XCTAssertFalse(submit.isEnabled)
+        confirm.typeText("5")
+        XCTAssertTrue(submit.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+        app.buttons["Cancel"].tap()
+        app.buttons["Export Active Store"].tap()
+        XCTAssertTrue(password.waitForExistence(timeout: 5))
+        XCTAssertFalse(submit.isEnabled)
+        let toggle = app.switches["Encrypt with Password"].firstMatch
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertTrue(password.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(submit.isEnabled)
+        app.buttons["Cancel"].tap()
+    }
+
+    @MainActor
     func testLargeBackupPickerOpensCancelsAndCanBeReopened() {
         let app = XCUIApplication()
         app.launchArguments = ["--backup-export-ui-testing"]

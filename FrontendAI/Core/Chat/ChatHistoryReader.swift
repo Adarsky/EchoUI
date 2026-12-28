@@ -3,6 +3,7 @@ import SwiftData
 
 struct ChatHistorySnapshot {
     let id: PersistentIdentifier
+    let historyID: UUID?
     let date: Date
     let messages: [ChatMessageModel]
 
@@ -68,7 +69,8 @@ actor ChatHistoryReader {
             let message = Self.restore(item.entity, historyDate: historyDate, isFirst: offset == 0, greeting: greeting)
             if !message.isDiscardableEmptyAssistantPlaceholder { messages.append(message) }
         }
-        return ChatHistorySnapshot(id: history.persistentModelID, date: historyDate, messages: messages)
+        return ChatHistorySnapshot(id: history.persistentModelID, historyID: history.historyID,
+                                   date: historyDate, messages: messages)
     }
 
     private func firstHistory(matching predicate: Predicate<ChatHistory>,
@@ -97,20 +99,10 @@ actor ChatHistoryReader {
         let variants = entity.variants
         let formatVersion = entity.messageFormatVersion
         let failureData = entity.variantFailureData
-        let isGreeting: Bool
-        if let saved = entity.isGreeting {
-            isGreeting = saved
-        } else if isFirst && !isUser {
-            let original = ChatStoredVariant.restore(texts: [variants?.first ?? text], formatVersion: formatVersion,
-                                                     failureData: failureData, allowsLegacyEnvelope: true).first
-            isGreeting = original?.failure == nil
-                && CharacterTextFormatting.normalized(original?.content ?? "") == CharacterTextFormatting.normalized(greeting)
-        } else {
-            isGreeting = false
-        }
+        let isGreeting = entity.isGreetingMessage(matching: greeting, isFirst: isFirst)
         return ChatMessageModel(id: entity.id, content: text, isUser: isUser, timestamp: entity.timestamp ?? historyDate,
                                 variants: variants, currentIndex: entity.currentVariantIndex ?? 0,
                                 restorePersistedFailures: true, messageFormatVersion: formatVersion,
-                                variantFailureData: failureData, isGreeting: isGreeting)
+                                variantFailureData: failureData, isGreeting: isGreeting, attachments: entity.attachments)
     }
 }

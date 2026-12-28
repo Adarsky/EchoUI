@@ -31,17 +31,17 @@ struct CacheRow: Identifiable {
     static func makeRows(bots: [BotModel], histories: [ChatHistory]) -> [CacheRow] {
         let groupedHistories = Dictionary(grouping: histories, by: \.botID)
         let botsByID = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) })
-        let totalBytes = groupedHistories.values.reduce(0) { partialResult, histories in
-            partialResult + histories.reduce(0) { $0 + CacheEstimator.estimatedByteCount(for: $1) }
+        let byteCounts = groupedHistories.mapValues { histories in
+            histories.reduce(0) { $0 + CacheEstimator.estimatedByteCount(for: $1) }
         }
+        let totalBytes = byteCounts.values.reduce(0, +)
 
         return groupedHistories.map { botID, histories in
-            let byteCount = histories.reduce(0) { $0 + CacheEstimator.estimatedByteCount(for: $1) }
-            return CacheRow(
+            CacheRow(
                 id: botID,
                 bot: botsByID[botID],
                 histories: histories.sorted { $0.date > $1.date },
-                byteCount: byteCount,
+                byteCount: byteCounts[botID, default: 0],
                 totalBytes: totalBytes
             )
         }

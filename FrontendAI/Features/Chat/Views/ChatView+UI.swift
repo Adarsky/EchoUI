@@ -18,12 +18,13 @@ extension ChatView {
             composer: ChatScreenModel.Composer(
                 isGenerating: isGenerating,
                 isThinking: isThinking,
-                sendButtonStyle: currentInputBarSendButtonStyle,
-                placeholder: "Message \(bot.name)"
+                placeholder: "Message \(bot.name)",
+                attachments: attachmentDraft
             ),
             completedResponseCount: completedResponseCount,
             historyID: currentHistory?.historyID,
-            branch: ChatBranchMarker(history: currentHistory)
+            branch: ChatBranchMarker(history: currentHistory),
+            jump: jump
         )
     }
 
@@ -42,7 +43,11 @@ extension ChatView {
                 switchVariant: switchVariant,
                 edit: { _ in saveChatHistory() },
                 delete: deleteMessages,
-                branch: branchChat
+                branch: branchChat,
+                bookmark: { toggleBookmark($0) },
+                isBookmarked: { id in
+                    currentHistory?.messages.first { $0.id == id }?.bookmarkedAt != nil
+                }
             ),
             composer: ChatScreenActions.Composer(
                 send: sendMessage,
@@ -53,87 +58,72 @@ extension ChatView {
         )
     }
 
-    var navigationHeaderBar: some View {
-        ChatHeaderBar(
-            bot: bot,
-            isGenerating: isGenerating,
-            showCharacterProfile: $showCharacterProfile
-        )
-        .frame(maxWidth: 280)
-    }
-
-    var currentInputBarSendButtonStyle: ChatInputBarSendButtonStyle {
-        ChatInputBarSendButtonStyle.value(
-            from: UserDefaults.standard.string(forKey: ChatInputBarStorageKeys.sendButtonStyle)
-                ?? ChatInputBarSendButtonStyle.defaultValue.rawValue
-        )
-    }
-
-    func resetInitialMessagePositioning() {
-        hasPositionedInitialMessages = false
-        isPositioningInitialMessages = false
-    }
-
     var chatBackground: some View {
         ChatWallpaperBackground(appearance: activeChatAppearance, revision: chatAppearanceRevision)
             .id(activeChatAppearance.wallpaperPath)
+            // Switching stories must not carry a dissolving wave into an idle chat.
+            .id(currentHistory?.persistentModelID)
+    }
+
+    @MainActor
+    func toggleBookmark(_ message: ChatMessageModel) {
+        guard !isGenerating, canAccessCurrentChat, messages.contains(where: { $0 === message }),
+              saveChatHistory(), let history = currentHistory,
+              let saved = history.messages.first(where: { $0.id == message.id }) else { return }
+        let add = saved.bookmarkedAt == nil
+        do {
+            try ChatMoment(history: history, message: saved).setBookmark(add, variant: message.currentIndex, context: modelContext)
+            toasts.show(ChatNotification(
+                kind: .success, title: add ? "Message bookmarked" : "Bookmark removed",
+                message: nil, symbolName: add ? "bookmark.fill" : "bookmark.slash"
+            ))
+        } catch {
+            toasts.show(.error("Couldn’t update bookmark", message: "Please try again."))
+        }
+    }
+
+    @MainActor
+    func openBookmark(_ destination: StoryDestination) {
+        guard canAccessCurrentChat, destination.botID == botID, let id = destination.historyID else { return }
+        if currentHistory?.persistentModelID == id {
+            jump = ChatJump.target(destination, in: messages)
+        } else {
+            // The outgoing turn is already saved. Leave the live reply with
+            // its history, just as when navigating back to the chat list.
+            if isGenerating { replySession = nil }
+            else if !saveChatHistory() { return }
+            pendingDestination = destination
+            loadHistory(preferredID: id)
+        }
+        showCharacterProfile = false
     }
 
     var currentChatAppearanceID: String? {
-        ChatAppearanceStore.chatID(botID: botID, firstMessageID: messages.first?.id)
+        ChatAppearanceStore.chatID(botID: botID, historyID: currentHistory?.historyID, firstMessageID: messages.first?.id)
     }
 
     var currentChatTokenCount: Int {
-        let systemPromptTokens = TokenUsageEstimator.estimatedTokenCount(for: currentSystemPrompt)
-        let contextMessages = messages.suffix(maxContextMessages)
-        let messageTokens = contextMessages.reduce(0) {
-            $0 + TokenUsageEstimator.estimatedTokenCount(for: $1)
-        }
-        let greetingTokens = shouldInjectGreetingIntoPayload ? TokenUsageEstimator.estimatedTokenCount(for: currentGreeting) : 0
-
-        return systemPromptTokens + greetingTokens + messageTokens
-    }
-
-    var currentTokenWindow: Int? {
-        guard
-            let selectedServer = apiManager.selectedServer,
-            selectedServer.type == .openrouter
-        else {
-            return nil
-        }
-
-        let selectedModelID = CharacterGenerationSettings.resolvedModel(
-            for: currentBotModel,
-            server: selectedServer
-        )
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        guard !selectedModelID.isEmpty else { return nil }
-
-        return APIModelCatalogCache
-            .cachedOpenRouterModels(for: selectedServer.baseURL)?
-            .first { $0.id.lowercased() == selectedModelID }?
-            .contextLength
-    }
-
-    private var shouldInjectGreetingIntoPayload: Bool {
-        !currentGreeting.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-            !messages.suffix(maxContextMessages).contains {
-                !$0.isUser && CharacterTextFormatting.normalized($0.content) == currentGreeting
-            }
+        let server = apiManager.selectedServer
+        let length = attachmentDestination.flatMap { apiManager.modelCapabilities.cached($0.model)?.contextLength }
+        let payload = ChatConversationContext.payload(messages: messages, systemPrompt: currentSystemPrompt,
+            memory: currentHistory?.contextMemory(for: server?.attachmentScope), contextLength: length)
+        return ChatConversationContext.tokenEstimate(payload)
     }
 
     @MainActor
     func refreshActiveAppearance() {
         activeChatAppearance = ChatAppearanceStore.resolved(
             botID: botID,
-            chatID: currentChatAppearanceID
+            chatID: ChatAppearanceStore.migrateChatID(botID: botID, historyID: currentHistory?.historyID,
+                                                       firstMessageID: messages.first?.id)
         )
     }
 
     // MARK: - Header helpers
     func startNewChatTapped() {
-        if personas.isEmpty {
+        attachmentDraft.showsMenu = false
+        choosingInitialStory = false
+        if personas.isEmpty && currentBotModel?.scenarios.isEmpty != false {
             performStartNewChat()
             return
         }
@@ -143,15 +133,11 @@ extension ChatView {
     func performStartNewChat(persona: PersonaModel? = nil, hasPersonaOverride: Bool = false) {
         guard !isLoadingHistory, !historyLoadFailed, canAccessCurrentChat else { return }
         if isGenerating {
-            stopGeneration()
+            cancelGeneration()
         }
         guard saveChatHistory() else { return }
-        resetInitialMessagePositioning()
-        messages = initialMessages
-        currentHistory = nil
-        chatPersonaID = persona?.id
-        self.hasChatPersonaOverride = hasPersonaOverride
-        notification = .newChat
+        resetConversation(persona: persona, hasPersonaOverride: hasPersonaOverride)
+        toasts.show(.newChat)
     }
 
     @MainActor
@@ -194,6 +180,9 @@ private struct ChatWallpaperBackground: View {
             } else {
                 Color(.systemBackground)
             }
+        }
+        .overlay {
+            ChatGenerationDots(wallpaper: image, tint: appearance.clampedWallpaperTintOpacity)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)

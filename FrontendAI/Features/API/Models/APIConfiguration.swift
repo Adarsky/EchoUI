@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import SwiftData
@@ -25,8 +26,9 @@ enum APIConnectionStatus: String, Codable, CaseIterable {
 }
 
 enum APIThinkingEffort: String, Codable, CaseIterable, Identifiable, Sendable {
+    case automatic = "default"
     case none
-    case on
+    case minimal
     case low
     case medium
     case high
@@ -37,49 +39,27 @@ enum APIThinkingEffort: String, Codable, CaseIterable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
-        case .none:
-            return "None"
-        case .on:
-            return "On"
-        case .low:
-            return "Low"
-        case .medium:
-            return "Medium"
-        case .high:
-            return "High"
-        case .xhigh:
-            return "Extra High"
-        case .max:
-            return "Max"
+        case .automatic: "Default"
+        case .none: "Instant"
+        case .minimal: "Minimal"
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        case .xhigh: "Extra High"
+        case .max: "Max"
         }
-    }
-
-    var pickerDisplayName: String {
-        self == .on ? "ON (Small/Older Models)" : displayName
     }
 
     var reasoningEffortValue: String? {
-        switch self {
-        case .on:
-            return nil
-        case .none, .low, .medium, .high, .xhigh, .max:
-            return rawValue
-        }
+        self == .automatic ? nil : rawValue
     }
 
-    var thinkingEnabledValue: Bool? {
-        switch self {
-        case .on:
-            return true
-        case .none, .low, .medium, .high, .xhigh, .max:
-            return nil
-        }
-    }
-
-    static let defaultValue: APIThinkingEffort = .none
+    static let defaultValue: APIThinkingEffort = .automatic
 
     static func value(from rawValue: String) -> APIThinkingEffort {
-        APIThinkingEffort(rawValue: rawValue) ?? defaultValue
+        // Old toggle-only "on" settings now let the model choose its own effort.
+        if rawValue == "off" { return .none }
+        return APIThinkingEffort(rawValue: rawValue) ?? defaultValue
     }
 }
 
@@ -127,6 +107,17 @@ extension APIType {
         }
 
         return value
+    }
+
+    /// Scheme and host are case-insensitive. Custom endpoint paths need not be.
+    func canonicalBaseURL(_ baseURL: String) -> String {
+        let normalized = normalizedBaseURL(baseURL)
+        guard var components = URLComponents(string: normalized), components.host != nil else {
+            return normalized
+        }
+        components.scheme = components.scheme?.lowercased()
+        components.host = components.host?.lowercased()
+        return components.string ?? normalized
     }
 
     func endpoint(baseURL: String, path: String) -> String {
@@ -197,7 +188,7 @@ extension APIType {
         return components.string ?? rawValue
     }
 
-    private func urlComponents(from rawValue: String) -> URLComponents? {
+    func urlComponents(from rawValue: String) -> URLComponents? {
         if let components = URLComponents(string: rawValue), components.host != nil {
             return components
         }
@@ -228,7 +219,7 @@ extension APIType {
     }
 }
 
-struct TLSPolicy: Sendable {
+struct TLSPolicy: Sendable, Equatable {
     let allowInsecureTLS: Bool
     let customCACertificateData: Data?
 
@@ -270,6 +261,17 @@ private enum APIKeychainStoreError: LocalizedError {
     }
 }
 
+/// A backup restores the server UUID, but the device may have a newer key
+/// for a different endpoint. Keep the binding with the secret in Keychain.
+struct APIKeychainCredential {
+    fileprivate let value: String
+    fileprivate let binding: Data?
+
+    func key(for server: APIServer) -> String? {
+        binding == server.credentialBinding ? value : nil
+    }
+}
+
 private enum APIKeychainStore {
     private static let service = (Bundle.main.bundleIdentifier ?? "com.frontendai.app") + ".api-keys"
 
@@ -281,14 +283,11 @@ private enum APIKeychainStore {
         ]
     }
 
-    static func loadAPIKey(for uuid: UUID) -> String? {
-        try? loadAPIKeyThrowing(for: uuid)
-    }
-
-    static func loadAPIKeyThrowing(for uuid: UUID) throws -> String? {
+    static func credential(for uuid: UUID) throws -> APIKeychainCredential? {
         var query = baseQuery(for: uuid)
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnData as String] = true
+        query[kSecReturnAttributes as String] = true
 
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
@@ -301,30 +300,28 @@ private enum APIKeychainStore {
                 status: status
             )
         }
-        guard let data = item as? Data,
+        guard let attributes = item as? [String: Any],
+              let data = attributes[kSecValueData as String] as? Data,
               let key = String(data: data, encoding: .utf8) else {
             throw APIKeychainStoreError.invalidCredentialData
         }
 
         let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        return normalized.isEmpty ? nil : normalized
+        guard !normalized.isEmpty else { return nil }
+        let binding = attributes[kSecAttrGeneric as String] as? Data
+        return APIKeychainCredential(value: normalized, binding: binding?.isEmpty == false ? binding : nil)
     }
 
-    static func saveAPIKey(_ rawKey: String, for uuid: UUID) {
-        try? saveAPIKeyThrowing(rawKey, for: uuid)
-    }
-
-    static func saveAPIKeyThrowing(_ rawKey: String, for uuid: UUID) throws {
-        let normalized = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else {
+    static func save(_ credential: APIKeychainCredential?, for uuid: UUID) throws {
+        guard let credential else {
             try deleteAPIKeyThrowing(for: uuid)
             return
         }
 
-        let data = Data(normalized.utf8)
         let query = baseQuery(for: uuid)
         let updateAttributes: [String: Any] = [
-            kSecValueData as String: data
+            kSecValueData as String: Data(credential.value.utf8),
+            kSecAttrGeneric as String: credential.binding ?? Data()
         ]
 
         let updateStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
@@ -338,8 +335,7 @@ private enum APIKeychainStore {
             )
         }
 
-        var insertItem = query
-        insertItem[kSecValueData as String] = data
+        var insertItem = query.merging(updateAttributes) { _, value in value }
         insertItem[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         let insertStatus = SecItemAdd(insertItem as CFDictionary, nil)
         guard insertStatus == errSecSuccess else {
@@ -666,15 +662,15 @@ final class APIServer {
         self.persistedConnectionStatus = resolvedStatus
         self.isOnline = resolvedStatus == .online
         self.legacyAPIKeyStorage = nil
-        if let apiKey {
-            self.apiKey = apiKey
-        }
         self.allowInsecureTLS = allowInsecureTLS
         self.customCACertificateData = customCACertificateData
         self.customCACertificateName = customCACertificateName
         self.thinkingEffort = thinkingEffort
         self.isPinned = isPinned
         self.sortOrder = sortOrder
+        if let apiKey {
+            self.apiKey = apiKey
+        }
     }
 }
 
@@ -691,23 +687,44 @@ extension APIServer {
 
     var apiKey: String? {
         get {
-            return APIKeychainStore.loadAPIKey(for: uuid)
+            try? readAPIKeyFromKeychain()
         }
         set {
             try? setAPIKeyInKeychain(newValue)
         }
     }
 
+    /// A message can reuse media only on the server and endpoint chosen when sending.
+    var attachmentScope: Data {
+        Data(uuid.uuidString.utf8) + credentialBinding
+    }
+
+    fileprivate var credentialBinding: Data {
+        var digest = SHA256()
+        digest.update(data: Data("\(type.rawValue)|\(type.canonicalBaseURL(baseURL))".utf8))
+        if allowInsecureTLS {
+            digest.update(data: Data([0]))
+            digest.update(data: customCACertificateData ?? Data())
+        }
+        return Data(digest.finalize())
+    }
+
+    func storedCredential() throws -> APIKeychainCredential? {
+        try APIKeychainStore.credential(for: uuid)
+    }
+
+    func restoreCredential(_ credential: APIKeychainCredential?) throws {
+        try APIKeychainStore.save(credential, for: uuid)
+    }
+
     func readAPIKeyFromKeychain() throws -> String? {
-        try APIKeychainStore.loadAPIKeyThrowing(for: uuid)
+        try storedCredential()?.key(for: self)
     }
 
     func setAPIKeyInKeychain(_ newValue: String?) throws {
-        if let newValue {
-            try APIKeychainStore.saveAPIKeyThrowing(newValue, for: uuid)
-        } else {
-            try APIKeychainStore.deleteAPIKeyThrowing(for: uuid)
-        }
+        let key = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let credential = key.isEmpty ? nil : APIKeychainCredential(value: key, binding: credentialBinding)
+        try APIKeychainStore.save(credential, for: uuid)
         legacyAPIKeyStorage = nil
     }
 
@@ -725,17 +742,27 @@ extension APIServer {
         (try? migrateAPIKeyToKeychain()) ?? false
     }
 
+    private static let unboundMigrationDisabled = "apiKeys.unboundMigrationDisabled"
+
+    static func disableUnboundKeychainMigration(defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: unboundMigrationDisabled)
+    }
+
     @discardableResult
-    func migrateAPIKeyToKeychain() throws -> Bool {
-        guard let legacy = legacyAPIKeyStorage else { return false }
-        let normalized = legacy.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if !normalized.isEmpty,
-           try APIKeychainStore.loadAPIKeyThrowing(for: uuid) == nil {
-            try APIKeychainStore.saveAPIKeyThrowing(normalized, for: uuid)
+    func migrateAPIKeyToKeychain(defaults: UserDefaults = .standard) throws -> Bool {
+        let canBindExisting = !defaults.bool(forKey: Self.unboundMigrationDisabled)
+        guard canBindExisting || legacyAPIKeyStorage != nil else { return false }
+        let existing = try storedCredential()
+        if let existing, existing.binding == nil, canBindExisting {
+            try setAPIKeyInKeychain(existing.value)
+            return true
         }
-
-        legacyAPIKeyStorage = nil
+        guard let legacy = legacyAPIKeyStorage else { return false }
+        if existing == nil {
+            try setAPIKeyInKeychain(legacy)
+        } else {
+            legacyAPIKeyStorage = nil
+        }
         return true
     }
 

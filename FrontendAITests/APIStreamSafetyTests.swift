@@ -115,6 +115,19 @@ struct APIStreamSafetyTests {
         }
     }
 
+    @Test(arguments: [APIType.openai, .openrouter])
+    func truncatedAnswerCannotBecomeACompactionCheckpoint(_ type: APIType) async throws {
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        var summaryConfig = config(type, "truncated-summary")
+        summaryConfig.summaryOutputLimit = 768
+        let normal = try await APIService.sendMessage(messages: [], config: config(type, "truncated-summary"), session: session)
+        #expect(normal == "Partial answer")
+        await #expect(throws: ChatCompactionError.invalidSummary) {
+            try await APIService.sendMessage(messages: [], config: summaryConfig, session: session)
+        }
+    }
+
     private func session() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [APIStreamSafetyProtocol.self]
@@ -149,6 +162,8 @@ private final class APIStreamSafetyProtocol: URLProtocol {
         let partial = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Partial answer\"},\"finish_reason\":null}]}\n\n"
         let body: String
         switch fixture {
+        case "truncated-summary":
+            body = partial + "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n"
         case "provider-error":
             body = partial + "data: {\"error\":{\"code\":429,\"message\":\"synthetic-private-value\"},\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"error\"}]}\n\ndata: [DONE]\n\n"
         case "error-finish":

@@ -62,41 +62,13 @@ struct APIManagerView: View {
                 } else {
                     if !pinnedServers.isEmpty {
                         Section("Pinned") {
-                            ForEach(pinnedServers) { server in
-                                ServerRowView(
-                                    server: server,
-                                    isActive: activeServer?.uuid == server.uuid,
-                                    onEdit: { editServer = server },
-                                    onSetActive: { setActiveServer(server) },
-                                    onPing: { await ping(server: server) },
-                                    onDuplicate: { duplicateServer(server) },
-                                    onTogglePin: { togglePin(for: server) },
-                                    onDelete: { deleteServer(server) }
-                                )
-                            }
-                            .onMove { source, destination in
-                                moveServers(pinnedServers, from: source, to: destination)
-                            }
+                            serverRows(pinnedServers)
                         }
                     }
 
                     ForEach(serverGroups) { group in
                         Section(group.title) {
-                            ForEach(group.servers) { server in
-                                ServerRowView(
-                                    server: server,
-                                    isActive: activeServer?.uuid == server.uuid,
-                                    onEdit: { editServer = server },
-                                    onSetActive: { setActiveServer(server) },
-                                    onPing: { await ping(server: server) },
-                                    onDuplicate: { duplicateServer(server) },
-                                    onTogglePin: { togglePin(for: server) },
-                                    onDelete: { deleteServer(server) }
-                                )
-                            }
-                            .onMove { source, destination in
-                                moveServers(group.servers, from: source, to: destination)
-                            }
+                            serverRows(group.servers)
                         }
                     }
                 }
@@ -137,6 +109,24 @@ struct APIManagerView: View {
             } message: {
                 Text(operationErrorMessage)
             }
+        }
+    }
+
+    private func serverRows(_ servers: [APIServer]) -> some View {
+        ForEach(servers) { server in
+            ServerRowView(
+                server: server,
+                isActive: activeServer?.uuid == server.uuid,
+                onEdit: { editServer = server },
+                onSetActive: { setActiveServer(server) },
+                onPing: { await ping(server: server) },
+                onDuplicate: { duplicateServer(server) },
+                onTogglePin: { togglePin(for: server) },
+                onDelete: { deleteServer(server) }
+            )
+        }
+        .onMove { source, destination in
+            moveServers(servers, from: source, to: destination)
         }
     }
 
@@ -228,10 +218,12 @@ struct APIManagerView: View {
         let uuid = server.uuid
         let wasActive = activeServer?.uuid == uuid
 
-        let previousAPIKey: String?
+        let previousCredential: APIKeychainCredential?
         do {
-            previousAPIKey = try server.readAPIKeyFromKeychain()
-            try server.setAPIKeyInKeychain(nil)
+            previousCredential = try server.storedCredential()
+            if previousCredential?.key(for: server) != nil {
+                try server.setAPIKeyInKeychain(nil)
+            }
         } catch {
             presentOperationError(error)
             return
@@ -248,7 +240,7 @@ struct APIManagerView: View {
             let persistenceError = error
             modelContext.rollback()
             do {
-                try server.setAPIKeyInKeychain(previousAPIKey)
+                try server.restoreCredential(previousCredential)
             } catch {
                 operationErrorMessage = "\(persistenceError.localizedDescription)\n\nThe previous API key could not be restored: \(error.localizedDescription)"
                 showOperationError = true
@@ -298,11 +290,22 @@ struct ServerRowView: View {
     }
 
     var body: some View {
+        let endpoint = server.endpointIdentity
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                OpenRouterCompanyIconView(
-                    assetName: server.type == .openrouter ? "AICompanyOpenRouter" : "AICompanyOpenAI"
-                )
+                switch endpoint.kind {
+                case .openAI, .openRouter:
+                    OpenRouterCompanyIconView(
+                        assetName: server.type == .openrouter ? "AICompanyOpenRouter" : "AICompanyOpenAI"
+                    )
+                case .selfHosted, .other:
+                    endpoint.kind.icon
+                        .resizable()
+                        .scaledToFit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .accessibilityHidden(true)
+                }
 
                 Text(server.name)
                     .bold()
@@ -332,7 +335,7 @@ struct ServerRowView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            Text("Thinking: \(server.thinkingEffort.displayName)")
+            Text("Address: \(endpoint.address)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

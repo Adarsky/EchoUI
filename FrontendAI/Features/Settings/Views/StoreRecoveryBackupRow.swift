@@ -14,6 +14,11 @@ struct StoreRecoveryBackupRow: View {
             Text(backup.name)
                 .font(.headline)
                 .lineLimit(2)
+            if backup.includesAppData {
+                Label("Full Backup", systemImage: "archivebox")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 Text(backup.modifiedAt, style: .date)
                 Spacer()

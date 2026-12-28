@@ -96,6 +96,7 @@ struct FolderPickerView: View {
                     .fill(isSelected ? activeColor : Color(.secondarySystemGroupedBackground))
             }
             .clipShape(Capsule())
+            .contentShape(.rect)
             .animation(.snappy(duration: 0.24), value: isSelected)
         }
         .buttonStyle(.plain)

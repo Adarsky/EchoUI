@@ -5,6 +5,7 @@ struct CharacterDraft: Equatable {
     var name = ""
     var description = ""
     var greeting = ""
+    var scenarios: [StoryScenario] = []
     var avatarData: Data?
 
     init(bot: BotModel? = nil) {
@@ -12,6 +13,7 @@ struct CharacterDraft: Equatable {
             name = bot.name
             description = bot.subtitle
             greeting = bot.greeting
+            scenarios = bot.scenarios
             avatarData = bot.avatarData
         }
     }
@@ -46,12 +48,21 @@ struct CharacterDraft: Equatable {
     func save(in context: ModelContext, editing bot: BotModel?) throws {
         if let bot {
             let previous = Self(bot: bot)
-            normalized.apply(to: bot)
+            let previousHistory = bot.avatarHistoryData
             do {
+                if avatarData != bot.avatarData {
+                    var avatars = try CharacterAvatars(bot: bot)
+                    if let avatarData { avatars.select(avatarData) }
+                    else { avatars.remove(at: 0) }
+                    try avatars.apply(to: bot)
+                }
+                try normalized.apply(to: bot)
                 try context.save()
             } catch {
                 // Restore only this editor's fields, preserving other pending work.
-                previous.apply(to: bot)
+                bot.avatarData = previous.avatarData
+                bot.avatarHistoryData = previousHistory
+                try previous.apply(to: bot)
                 throw error
             }
         } else {
@@ -66,6 +77,7 @@ struct CharacterDraft: Equatable {
                 avatarData: value.avatarData,
                 greeting: value.greeting
             )
+            newBot.scenariosData = try StoryScenario.encode(value.scenarios)
             context.insert(newBot)
             do {
                 try context.save()
@@ -76,10 +88,10 @@ struct CharacterDraft: Equatable {
         }
     }
 
-    private func apply(to bot: BotModel) {
+    private func apply(to bot: BotModel) throws {
+        if scenarios != bot.scenarios { bot.scenariosData = try StoryScenario.encode(scenarios) }
         bot.name = name
         bot.subtitle = description
         bot.greeting = greeting
-        bot.avatarData = avatarData
     }
 }

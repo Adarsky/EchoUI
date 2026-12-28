@@ -24,35 +24,43 @@ struct OpenRouterModel: Codable, Equatable, Identifiable, Sendable {
     }
 
     let id: String
+    let created: Int?
     let name: String?
     let description: String?
     let contextLength: Int?
     let architecture: Architecture?
     let supportedParameters: [String]?
+    let reasoning: Reasoning?
 
     init(
         id: String,
+        created: Int? = nil,
         name: String? = nil,
         description: String? = nil,
         contextLength: Int? = nil,
         architecture: Architecture? = nil,
-        supportedParameters: [String]? = nil
+        supportedParameters: [String]? = nil,
+        reasoning: Reasoning? = nil
     ) {
         self.id = id
+        self.created = created
         self.name = name
         self.description = description
         self.contextLength = contextLength
         self.architecture = architecture
         self.supportedParameters = supportedParameters
+        self.reasoning = reasoning
     }
 
-    private enum CodingKeys: String, CodingKey {
+    fileprivate enum CodingKeys: String, CodingKey {
         case id
+        case created
         case name
         case description
         case contextLength = "context_length"
         case architecture
         case supportedParameters = "supported_parameters"
+        case reasoning
     }
 
     var normalizedDescription: String? {
@@ -87,7 +95,8 @@ struct OpenRouterModel: Codable, Equatable, Identifiable, Sendable {
     }
 
     var supportsReasoningEffort: Bool {
-        supportedParameters?.contains { parameter in
+        if let reasoning { return !reasoning.supportedEfforts.isEmpty }
+        return supportedParameters?.contains { parameter in
             parameter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "reasoning"
         } ?? false
     }
@@ -182,23 +191,79 @@ private enum OpenRouterModelCompanyIcon {
     }
 }
 
-struct OpenRouterModelList: Codable, Equatable, Sendable {
+struct OpenRouterModelList: Decodable, Equatable, Sendable {
     let data: [OpenRouterModel]
+
+    // Both catalog endpoints use a data array. Custom endpoints sometimes
+    // return null or differently typed metadata. Keep every usable ID.
+    private struct Row: Decodable {
+        let model: OpenRouterModel?
+
+        private typealias Keys = OpenRouterModel.CodingKeys
+
+        init(from decoder: Decoder) throws {
+            guard let values = try? decoder.container(keyedBy: Keys.self),
+                  let id = try? values.decode(String.self, forKey: .id).trimmingCharacters(in: .whitespacesAndNewlines),
+                  !id.isEmpty else {
+                model = nil
+                return
+            }
+            func integer(_ key: Keys) -> Int? {
+                if let value = try? values.decode(Int.self, forKey: key) { return value }
+                return (try? values.decode(String.self, forKey: key)).flatMap(Int.init)
+            }
+            // Some compatible servers put input_modalities directly on the model.
+            // Preserve explicit restrictions from the provider's nested metadata.
+            var architecture = try? values.decodeIfPresent(OpenRouterModel.Architecture.self, forKey: .architecture)
+            if architecture?.inputModalities == nil, architecture?.modality == nil,
+               let flat = try? OpenRouterModel.Architecture(from: decoder),
+               flat.inputModalities != nil || flat.modality != nil {
+                architecture = flat
+            }
+            model = OpenRouterModel(
+                id: id, created: integer(.created),
+                name: try? values.decodeIfPresent(String.self, forKey: .name),
+                description: try? values.decodeIfPresent(String.self, forKey: .description),
+                contextLength: integer(.contextLength),
+                architecture: architecture,
+                supportedParameters: try? values.decodeIfPresent([String].self, forKey: .supportedParameters),
+                reasoning: try? values.decodeIfPresent(OpenRouterModel.Reasoning.self, forKey: .reasoning)
+            )
+        }
+    }
+
+    private enum CodingKeys: CodingKey { case data }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rows = try container.decode([Row].self, forKey: .data)
+        var seen = Set<String>()
+        // Swift's stable sort preserves provider order for ties and undated entries.
+        data = rows.compactMap(\.model)
+            .sorted { ($0.created ?? .min) > ($1.created ?? .min) }
+            .filter { seen.insert($0.id).inserted }
+        guard !data.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .data, in: container, debugDescription: "No valid models")
+        }
+    }
 }
 
 enum APIModelCatalogCache {
     private struct OpenAIModelsEntry: Codable, Equatable {
         let models: [String]
         let cachedAt: Date
+        var inputs: [String: [String]]?
     }
 
     private struct OpenRouterModelsEntry: Codable, Equatable {
         let models: [OpenRouterModel]
         let cachedAt: Date
+        // Catalogs saved before effort discovery only contain parameter names.
+        var includesReasoningMetadata: Bool?
     }
 
-    private static let openAIModelsKeyPrefix = "apiModelCatalog.openAIModels.v1."
-    private static let openRouterModelsKeyPrefix = "apiModelCatalog.openRouterModels.v1."
+    private static let openAIModelsKeyPrefix = "apiModelCatalog.openAIModels.v2."
+    private static let openRouterModelsKeyPrefix = "apiModelCatalog.openRouterModels.v2."
 
     static func cachedOpenAIModels(
         for type: APIType,
@@ -215,10 +280,18 @@ enum APIModelCatalogCache {
         return entry.models
     }
 
+    static func openAIInputs(model: String, baseURL: String, defaults: UserDefaults) -> [String]? {
+        guard let key = cacheKey(prefix: openAIModelsKeyPrefix, type: .openai, baseURL: baseURL),
+              let data = defaults.data(forKey: key),
+              let entry = try? JSONDecoder().decode(OpenAIModelsEntry.self, from: data) else { return nil }
+        return entry.inputs?[model]
+    }
+
     static func storeOpenAIModels(
         _ models: [String],
         for type: APIType,
         baseURL: String,
+        metadata: [OpenRouterModel] = [],
         defaults: UserDefaults = .standard
     ) {
         guard let key = cacheKey(prefix: openAIModelsKeyPrefix, type: type, baseURL: baseURL) else {
@@ -230,7 +303,9 @@ enum APIModelCatalogCache {
             return
         }
 
-        let entry = OpenAIModelsEntry(models: models, cachedAt: Date())
+        var inputs: [String: [String]] = [:]
+        for model in metadata { inputs[model.id] = model.inputTypes }
+        let entry = OpenAIModelsEntry(models: models, cachedAt: Date(), inputs: inputs.isEmpty ? nil : inputs)
         if let data = try? JSONEncoder().encode(entry) {
             defaults.set(data, forKey: key)
         }
@@ -238,15 +313,22 @@ enum APIModelCatalogCache {
 
     static func cachedOpenRouterModels(
         for baseURL: String,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        requireReasoningMetadata: Bool = false
     ) -> [OpenRouterModel]? {
-        guard let key = cacheKey(prefix: openRouterModelsKeyPrefix, type: .openrouter, baseURL: baseURL),
-              let data = defaults.data(forKey: key),
-              let entry = try? JSONDecoder().decode(OpenRouterModelsEntry.self, from: data),
-              !entry.models.isEmpty else {
-            return nil
-        }
+        guard let data = openRouterCatalogData(for: baseURL, defaults: defaults) else { return nil }
+        return decodeOpenRouterCatalog(data, requireReasoningMetadata: requireReasoningMetadata)
+    }
 
+    static func openRouterCatalogData(for baseURL: String, defaults: UserDefaults) -> Data? {
+        guard let key = cacheKey(prefix: openRouterModelsKeyPrefix, type: .openrouter, baseURL: baseURL) else { return nil }
+        return defaults.data(forKey: key)
+    }
+
+    static func decodeOpenRouterCatalog(_ data: Data, requireReasoningMetadata: Bool) -> [OpenRouterModel]? {
+        guard let entry = try? JSONDecoder().decode(OpenRouterModelsEntry.self, from: data),
+              !requireReasoningMetadata || entry.includesReasoningMetadata == true,
+              !entry.models.isEmpty else { return nil }
         return entry.models
     }
 
@@ -264,16 +346,14 @@ enum APIModelCatalogCache {
             return
         }
 
-        let entry = OpenRouterModelsEntry(models: models, cachedAt: Date())
+        let entry = OpenRouterModelsEntry(models: models, cachedAt: Date(), includesReasoningMetadata: true)
         if let data = try? JSONEncoder().encode(entry) {
             defaults.set(data, forKey: key)
         }
     }
 
     private static func cacheKey(prefix: String, type: APIType, baseURL: String) -> String? {
-        let normalizedBaseURL = type.normalizedBaseURL(baseURL)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+        let normalizedBaseURL = type.canonicalBaseURL(baseURL)
 
         guard !normalizedBaseURL.isEmpty else { return nil }
 
@@ -358,17 +438,12 @@ enum OpenRouterModelCatalogService {
         guard (200..<300).contains(httpResponse.statusCode) else {
             throw OpenRouterModelCatalogServiceError.server(
                 statusCode: httpResponse.statusCode,
-                message: userFacingServerMessage(statusCode: httpResponse.statusCode, data: data)
+                message: OpenRouterHTTPError.message(statusCode: httpResponse.statusCode, data: data)
             )
         }
 
         do {
-            let models = try JSONDecoder().decode(OpenRouterModelList.self, from: data).data
-            guard !models.isEmpty else {
-                throw OpenRouterModelCatalogServiceError.invalidPayload
-            }
-            APIModelCatalogCache.storeOpenRouterModels(models, for: baseURL)
-            return models
+            return try JSONDecoder().decode(OpenRouterModelList.self, from: data).data
         } catch {
             throw OpenRouterModelCatalogServiceError.invalidPayload
         }
@@ -399,83 +474,5 @@ enum OpenRouterModelCatalogService {
 
     static func requiresOfficialCatalogValidation(baseURL: String) -> Bool {
         APIType.openrouter.requiresHTTPSForOfficialOpenRouter(baseURL: baseURL)
-    }
-
-    private static func userFacingServerMessage(statusCode: Int, data: Data) -> String? {
-        switch statusCode {
-        case 401, 403:
-            return "Authentication failed. Check your OpenRouter API key."
-        case 404:
-            return "OpenRouter model endpoint was not found."
-        case 408, 504:
-            return "OpenRouter timed out. Please try again."
-        case 429:
-            return "OpenRouter rate limit reached. Please retry shortly."
-        case 500...599:
-            return "OpenRouter is currently unavailable."
-        default:
-            break
-        }
-
-        if let parsed = parseStructuredErrorMessage(from: data) {
-            return parsed
-        }
-
-        if (400..<500).contains(statusCode) {
-            return "OpenRouter rejected the request."
-        }
-
-        return nil
-    }
-
-    private static func parseStructuredErrorMessage(from data: Data) -> String? {
-        guard !data.isEmpty else { return nil }
-
-        if
-            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let error = root["error"] as? [String: Any],
-            let message = error["message"] as? String
-        {
-            return sanitizedMessageForDisplay(message)
-        }
-
-        if
-            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let message = root["message"] as? String
-        {
-            return sanitizedMessageForDisplay(message)
-        }
-
-        return nil
-    }
-
-    private static func sanitizedMessageForDisplay(_ raw: String) -> String? {
-        let normalized = raw
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard !normalized.isEmpty else { return nil }
-
-        let lowercased = normalized.lowercased()
-        let blockedTokens = [
-            "<script",
-            "file://",
-            "/users/",
-            "/var/",
-            "begin private key",
-            "secret=",
-            "token=",
-            "authorization:"
-        ]
-        if blockedTokens.contains(where: { lowercased.contains($0) }) {
-            return nil
-        }
-
-        let maxCount = 140
-        if normalized.count > maxCount {
-            return String(normalized.prefix(maxCount)) + "..."
-        }
-        return normalized
     }
 }

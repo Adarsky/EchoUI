@@ -93,7 +93,28 @@ enum ChatDraftStore {
             in: .userDomainMask
         ).first ?? FileManager.default.temporaryDirectory
 
-        return applicationSupportURL.appendingPathComponent("ChatDrafts", isDirectory: true)
+        return directory(in: applicationSupportURL)
+    }
+
+    static func directory(in parent: URL) -> URL {
+        parent.appendingPathComponent("ChatDrafts", isDirectory: true)
+    }
+
+    // Only the app's flat, per-character draft directory may travel with a recovery copy.
+    static func validatedFiles(in directory: URL) throws -> [URL] {
+        let manager = FileManager.default
+        guard try manager.attributesOfItem(atPath: directory.path)[.type] as? FileAttributeType == .typeDirectory else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let files = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        for file in files {
+            guard file.pathExtension == "draft",
+                  UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil,
+                  try manager.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType == .typeRegular else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        return files
     }
 
     private static func hasMeaningfulText(_ text: String) -> Bool {

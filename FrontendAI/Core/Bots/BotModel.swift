@@ -16,7 +16,11 @@ class BotModel {
     var pinnedSortIndex: Int = 0
     var isArchived: Bool = false
     var avatarData: Data?
+    // Older stores have only avatarData. Keep the saved portraits inside the same backup.
+    var avatarHistoryData: Data?
     var greeting: String
+    // Optional for lightweight migration. Covers travel with the SQLite backup.
+    var scenariosData: Data?
     var modelOverride: String? = nil
     var modelOverrideServerID: UUID? = nil
     var thinkingEffortOverrideRawValue: String? = nil

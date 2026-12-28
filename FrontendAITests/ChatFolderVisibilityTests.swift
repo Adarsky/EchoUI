@@ -5,6 +5,24 @@ import Testing
 
 @MainActor
 struct ChatFolderVisibilityTests {
+    @Test func activeCountsExcludeArchivedAndPrivateChatsFromOrdinaryFolders() {
+        let visible = makeBot("Visible")
+        let archived = makeBot("Archived")
+        archived.isArchived = true
+        let hidden = makeBot("Private")
+        let bots = [visible, archived, hidden]
+        let ordinary = ChatFolder(name: "Work", symbolName: "lock",
+                                  botIDStrings: bots.map { ChatFolder.storageID(for: $0.id) })
+        let secure = ChatFolder(name: "Private", botIDStrings: [ChatFolder.storageID(for: hidden.id)])
+        let folders = [ordinary, secure]
+
+        for unlocked in [false, true] {
+            #expect(PrivateChatVisibility.activeFolderCount(nil, bots: bots, folders: folders, isUnlocked: unlocked) == 1)
+            #expect(PrivateChatVisibility.activeFolderCount(ordinary, bots: bots, folders: folders, isUnlocked: unlocked) == 1)
+            #expect(PrivateChatVisibility.activeFolderCount(secure, bots: bots, folders: folders, isUnlocked: unlocked) == (unlocked ? 1 : 0))
+        }
+    }
+
     @Test func toggleHidesAndRestoresCharactersInAllChats() {
         let character = makeBot("Character")
         let other = makeBot("Other")

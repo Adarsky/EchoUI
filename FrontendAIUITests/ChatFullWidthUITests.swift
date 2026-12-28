@@ -1,6 +1,10 @@
 import XCTest
 
 final class ChatFullWidthUITests: XCTestCase {
+    // Both full-width roles use the chat stack's outer margin, without
+    // the 12 pt of horizontal padding used inside a regular bubble.
+    private let fullWidthInset: CGFloat = 8
+
     @MainActor
     func testResponseButtonsAlignWithReplyTextInBothLayouts() throws {
         let app = XCUIApplication()
@@ -64,8 +68,8 @@ final class ChatFullWidthUITests: XCTestCase {
         }
         XCTAssertTrue(reply.waitForExistence(timeout: 5))
         let inset = reply.frame.minX - scroll.frame.minX
-        XCTAssertEqual(inset, 15, accuracy: 1)
-        XCTAssertLessThan(inset, previousReplyInset)
+        XCTAssertEqual(inset, fullWidthInset, accuracy: 1)
+        XCTAssertEqual(previousReplyInset - inset, 12, accuracy: 1)
         XCTAssertEqual(user.frame.minX, userX, accuracy: 1)
 
         let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -86,6 +90,6 @@ final class ChatFullWidthUITests: XCTestCase {
         let scroll = app.scrollViews["chat.messages"]
         let message = scroll.staticTexts["Cool!"]
         XCTAssertTrue(message.waitForExistence(timeout: 5))
-        XCTAssertEqual(message.frame.minX - scroll.frame.minX, 15, accuracy: 1)
+        XCTAssertEqual(message.frame.minX - scroll.frame.minX, fullWidthInset, accuracy: 1)
     }
 }

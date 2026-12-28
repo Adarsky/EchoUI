@@ -2,21 +2,38 @@ import XCTest
 
 final class SettingsCustomizationUITests: XCTestCase {
     @MainActor
+    func testGlobalMarkdownInstructionsPersistAcrossLaunches() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-openRouterBalancePingEnabled", "NO"]
+        app.launch()
+        openSettings(in: app)
+        let instructions = app.switches["chat.markdown-instructions"].firstMatch
+        XCTAssertTrue(instructions.waitForExistence(timeout: 5))
+        let original = try XCTUnwrap(instructions.value as? String)
+        let updated = original == "1" ? "0" : "1"
+        let toggle = CGVector(dx: 0.9, dy: 0.5)
+        instructions.coordinate(withNormalizedOffset: toggle).tap()
+        XCTAssertEqual(instructions.value as? String, updated)
+
+        app.terminate()
+        app.launch()
+        openSettings(in: app)
+        XCTAssertTrue(instructions.waitForExistence(timeout: 5))
+        XCTAssertEqual(instructions.value as? String, updated)
+        instructions.coordinate(withNormalizedOffset: toggle).tap()
+        XCTAssertEqual(instructions.value as? String, original)
+    }
+
+    @MainActor
     func testHomeStatusStylesAndSavedSelection() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-openRouterBalancePingEnabled", "NO"]
         app.launch()
 
-        func openSettings() {
-            app.buttons["Main Menu"].tap()
-            app.buttons["Settings"].tap()
-            XCTAssertTrue(app.buttons["Chat Appearance"].waitForExistence(timeout: 5))
-        }
-
-        openSettings()
+        openSettings(in: app)
         XCTAssertFalse(app.buttons["App Icon"].exists)
-        XCTAssertFalse(app.switches["chat.markdown-instructions"].exists)
         attach(app, name: "Settings customization")
         let statusSettings = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Home API Status")).firstMatch
         statusSettings.tap()
@@ -40,10 +57,17 @@ final class SettingsCustomizationUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["Echo UI"].waitForExistence(timeout: 5))
         attach(app, name: "Home with selected API status")
-        openSettings()
+        openSettings(in: app)
         statusSettings.tap()
         XCTAssertTrue(next.isSelected)
         original.tap()
+    }
+
+    @MainActor
+    private func openSettings(in app: XCUIApplication) {
+        app.buttons["Main Menu"].tap()
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.buttons["Chat Appearance"].waitForExistence(timeout: 5))
     }
 
     @MainActor

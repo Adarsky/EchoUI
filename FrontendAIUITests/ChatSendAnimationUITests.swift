@@ -175,7 +175,10 @@ final class ChatSendAnimationUITests: XCTestCase {
         }
         XCTAssertEqual(composerFrame.midX, window.midX, accuracy: 1, file: file, line: line)
         let keyboard = app.keyboards.firstMatch
-        let availableBottom = keyboard.exists ? keyboard.frame.minY : window.maxY
+        // A hardware keyboard can leave the software keyboard in the
+        // accessibility tree below the window. Only its visible area counts.
+        let visibleKeyboard = keyboard.exists ? keyboard.frame.intersection(window) : .null
+        let availableBottom = visibleKeyboard.isEmpty ? window.maxY : visibleKeyboard.minY
         XCTAssertGreaterThanOrEqual(composerFrame.minY, navigationFrame.maxY - 1, file: file, line: line)
         XCTAssertLessThanOrEqual(composerFrame.maxY, availableBottom + 1, file: file, line: line)
         let bottomGap = availableBottom - composerFrame.maxY

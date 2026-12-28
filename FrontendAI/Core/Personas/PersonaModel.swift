@@ -1,9 +1,8 @@
 import Foundation
 import SwiftData
-import SwiftUI
 
 @Model
-class PersonaModel: Identifiable  {
+class PersonaModel: Identifiable {
     var id: UUID
     var name: String
     var systemPrompt: String
@@ -28,17 +27,5 @@ class PersonaModel: Identifiable  {
         self.iconColorName = iconColorName
         self.avatarData = avatarData
         self.parentPersonaID = parentPersonaID
-    }
-
-    var iconColor: Color {
-        Color(iconColorName)
-    }
-
-    var avatarImage: Image {
-        if let data = avatarData, let uiImage = UIImage(data: data) {
-            return Image(uiImage: uiImage)
-        } else {
-            return Image(systemName: avatarSystemName)
-        }
     }
 }

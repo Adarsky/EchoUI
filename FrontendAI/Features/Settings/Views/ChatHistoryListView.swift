@@ -5,8 +5,8 @@ struct ChatHistoryListView: View {
     let botID: UUID
     let botName: String
     var onSelectHistory: ((ChatHistory) -> Void)? = nil
+    var onDeleteHistory: ((PersistentIdentifier) -> Void)? = nil
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PrivateChatAccess.self) private var privateChatAccess: PrivateChatAccess?
@@ -15,34 +15,22 @@ struct ChatHistoryListView: View {
     @State private var histories: [ChatHistory] = []
     @State private var expandedHistoryIDs: Set<UUID> = []
     @State private var operationError: String?
+    @State private var editing: ChatHistory?
 
     private var canAccessHistory: Bool {
         PrivateChatVisibility.canAccess(botID: botID, folders: folders, isUnlocked: privateChatAccess?.isUnlocked == true)
     }
 
-    private enum HistoryBucket: String, CaseIterable, Identifiable {
+    private enum HistoryBucket: String {
         case last3Days = "Last 3 Days"
         case thisWeek = "Last 7 Days"
         case lastMonth = "Last 30 Days"
         case moreThanMonthAgo = "Older"
-
-        var id: String { rawValue }
     }
 
     private struct SectionGroup: Identifiable {
-        let bucket: HistoryBucket
-        let items: [ChatHistory]
-
-        var id: String { bucket.id }
-        var title: String { bucket.rawValue }
-    }
-
-    private struct HistoryTreeEntry: Identifiable {
-        let history: ChatHistory
-        let depth: Int
-        let directBranchCount: Int
-
-        var id: PersistentIdentifier { history.persistentModelID }
+        let id: HistoryBucket
+        var entries: [BranchListEntry<ChatHistory>]
     }
 
     var body: some View {
@@ -58,38 +46,37 @@ struct ChatHistoryListView: View {
 
             ForEach(canAccessHistory ? sectionedHistories : []) { section in
                 Section {
-                    ForEach(historyTreeEntries(startingWith: section.items)) { entry in
+                    ForEach(section.entries) { entry in
                         ChatHistoryRowView(
-                            history: entry.history,
+                            history: entry.item,
                             botName: botName,
                             depth: entry.depth,
-                            directBranchCount: entry.directBranchCount,
-                            isExpanded: isExpanded(entry.history),
-                            onSelect: {
-                                guard canAccessHistory else { return }
-                                if let onSelectHistory {
-                                    onSelectHistory(entry.history)
-                                } else {
-                                    dismiss()
-                                }
+                            directBranchCount: entry.childCount,
+                            isExpanded: entry.isExpanded,
+                            onSelect: onSelectHistory.map { select in
+                                { if canAccessHistory { select(entry.item) } }
                             },
                             onToggleExpansion: {
-                                toggleExpansion(for: entry.history)
+                                toggleExpansion(for: entry.item)
                             },
                             onDelete: {
-                                deleteHistory(entry.history)
-                            }
+                                deleteHistory(entry.item)
+                            },
+                            onEdit: { editing = entry.item }
                         )
                         .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 8, trailing: 20))
                         .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                         .swipeActions(edge: .trailing) {
                             Button("Delete", systemImage: "trash", role: .destructive) {
-                                deleteHistory(entry.history)
+                                deleteHistory(entry.item)
                             }
+                        }
+                        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                            Button("Edit Story", systemImage: "pencil") { editing = entry.item }.tint(.indigo)
                         }
                     }
                 } header: {
-                    Text(section.title)
+                    Text(section.id.rawValue)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .textCase(nil)
@@ -111,11 +98,14 @@ struct ChatHistoryListView: View {
             }
         }
         .navigationTitle("History")
+        .sheet(item: $editing) { history in
+            if canAccessHistory { StoryDetailsEditor(history: history) }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: loadHistory)
         .onChange(of: canAccessHistory) { _, allowed in
             if allowed { loadHistory() }
-            else { histories = []; expandedHistoryIDs = [] }
+            else { editing = nil; histories = []; expandedHistoryIDs = [] }
         }
         .alert("Could Not Update History", isPresented: Binding(
             get: { operationError != nil }, set: { if !$0 { operationError = nil } }
@@ -125,134 +115,49 @@ struct ChatHistoryListView: View {
 
     private func loadHistory() {
         guard canAccessHistory else { histories = []; return }
-        Task {
-            guard canAccessHistory else { return }
-            do {
-                let descriptor = FetchDescriptor<ChatHistory>(
-                    predicate: #Predicate { $0.botID == botID },
-                    sortBy: [SortDescriptor(\.date, order: .reverse)]
-                )
-                let fetched = try modelContext.fetch(descriptor)
-                histories = fetched.sorted { displayDate(for: $0) > displayDate(for: $1) }
-            } catch {
-                operationError = "The saved histories could not be loaded. Please try again."
-            }
+        do {
+            var descriptor = FetchDescriptor<ChatHistory>(predicate: #Predicate { $0.botID == botID })
+            descriptor.relationshipKeyPathsForPrefetching = [\.messages]
+            histories = try modelContext.fetch(descriptor)
+                .map { ($0, displayDate(for: $0)) }
+                .sorted { $0.1 > $1.1 }
+                .map(\.0)
+        } catch {
+            operationError = "The saved histories could not be loaded. Please try again."
         }
     }
 
     private var sectionedHistories: [SectionGroup] {
-        var grouped: [HistoryBucket: [ChatHistory]] = [:]
-        for bucket in HistoryBucket.allCases {
-            grouped[bucket] = []
-        }
-
-        for history in rootHistories {
-            let bucket = bucket(for: displayDate(for: history))
-            grouped[bucket, default: []].append(history)
-        }
-
-        return HistoryBucket.allCases.compactMap { bucket in
-            guard let items = grouped[bucket], !items.isEmpty else { return nil }
-            return SectionGroup(
-                bucket: bucket,
-                items: items.sorted { displayDate(for: $0) > displayDate(for: $1) }
-            )
-        }
-    }
-
-    private var rootHistories: [ChatHistory] {
-        let knownHistoryIDs = Set(histories.compactMap(\.historyID))
-        return histories.filter { history in
-            guard let parentHistoryID = history.parentHistoryID else { return true }
-            return !knownHistoryIDs.contains(parentHistoryID)
-        }
-    }
-
-    private func historyTreeEntries(startingWith roots: [ChatHistory]) -> [HistoryTreeEntry] {
-        var entries: [HistoryTreeEntry] = []
-        var visited: Set<PersistentIdentifier> = []
-
-        for root in roots {
-            appendHistoryTree(
-                root,
-                depth: 0,
-                visited: &visited,
-                entries: &entries
-            )
-        }
-
-        return entries
-    }
-
-    private func appendHistoryTree(
-        _ history: ChatHistory,
-        depth: Int,
-        visited: inout Set<PersistentIdentifier>,
-        entries: inout [HistoryTreeEntry]
-    ) {
-        guard visited.insert(history.persistentModelID).inserted else { return }
-
-        let branches = directBranches(of: history)
-        entries.append(
-            HistoryTreeEntry(
-                history: history,
-                depth: depth,
-                directBranchCount: branches.count
-            )
+        let entries = BranchListEntry.visible(
+            in: histories, expanded: expandedHistoryIDs, key: \.historyID, parent: \.parentHistoryID
         )
-
-        guard isExpanded(history) else { return }
-        for branch in branches {
-            appendHistoryTree(
-                branch,
-                depth: depth + 1,
-                visited: &visited,
-                entries: &entries
-            )
+        let calendar = Calendar.current
+        let now = Date.now
+        let thresholds: [(HistoryBucket, Date)] = [
+            (.last3Days, calendar.date(byAdding: .day, value: -3, to: now) ?? now),
+            (.thisWeek, calendar.date(byAdding: .day, value: -7, to: now) ?? now),
+            (.lastMonth, calendar.date(byAdding: .day, value: -30, to: now) ?? now)
+        ]
+        var sections: [SectionGroup] = []
+        for entry in entries {
+            if entry.depth == 0 {
+                let date = displayDate(for: entry.item)
+                let bucket = thresholds.first { date >= $0.1 }?.0 ?? .moreThanMonthAgo
+                if sections.last?.id != bucket {
+                    sections.append(SectionGroup(id: bucket, entries: []))
+                }
+            }
+            sections[sections.count - 1].entries.append(entry)
         }
-    }
-
-    private func directBranches(of history: ChatHistory) -> [ChatHistory] {
-        guard let historyID = history.historyID else { return [] }
-        return histories
-            .filter { $0.parentHistoryID == historyID }
-            .sorted { displayDate(for: $0) > displayDate(for: $1) }
-    }
-
-    private func isExpanded(_ history: ChatHistory) -> Bool {
-        guard let historyID = history.historyID else { return false }
-        return expandedHistoryIDs.contains(historyID)
+        return sections
     }
 
     private func toggleExpansion(for history: ChatHistory) {
         guard let historyID = history.historyID else { return }
 
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-            if expandedHistoryIDs.contains(historyID) {
-                expandedHistoryIDs.remove(historyID)
-            } else {
-                expandedHistoryIDs.insert(historyID)
-            }
+            expandedHistoryIDs.formSymmetricDifference([historyID])
         }
-    }
-
-    private func bucket(for date: Date) -> HistoryBucket {
-        let calendar = Calendar.current
-        let now = Date()
-        let threeDaysAgo = calendar.date(byAdding: .day, value: -3, to: now) ?? now
-        let weekAgo = calendar.date(byAdding: .day, value: -7, to: now) ?? now
-        let monthAgo = calendar.date(byAdding: .day, value: -30, to: now) ?? now
-
-        if date >= threeDaysAgo {
-            return .last3Days
-        }
-        if date >= weekAgo {
-            return .thisWeek
-        }
-        if date >= monthAgo {
-            return .lastMonth
-        }
-        return .moreThanMonthAgo
     }
 
     private func displayDate(for history: ChatHistory) -> Date {
@@ -263,13 +168,16 @@ struct ChatHistoryListView: View {
     private func deleteHistory(_ history: ChatHistory) {
         guard canAccessHistory else { return }
         do {
+            let id = history.persistentModelID
+            let historyID = history.historyID
             try ChatHistoryPersistence.deleteAndSave(history, context: modelContext)
-            loadHistory()
+            histories.removeAll { $0 === history }
+            if let historyID { expandedHistoryIDs.remove(historyID) }
+            onDeleteHistory?(id)
         } catch {
             operationError = "The conversation could not be deleted. Your history has been restored. Please try again."
         }
     }
-    
 }
 
 #Preview("Temple Chats") {

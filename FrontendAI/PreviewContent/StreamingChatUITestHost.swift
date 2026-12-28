@@ -12,13 +12,79 @@ struct StreamingChatUITestHost: View {
     @State private var streamTask: Task<Void, Never>?
     @State private var completedResponseCount = 0
     @State private var showsSendDetails = false
+    @State private var stressStatus = "Send sample"
     @Environment(\.dynamicTypeSize) private var systemDynamicTypeSize
+
+    private let stressProfile = ChatFollowStressProfile.requested
+    private let appearance: ChatAppearanceSnapshot = {
+        var snapshot = ChatAppearanceSnapshot.defaultValue
+        guard let width = ProcessInfo.processInfo.environment["CHAT_TEST_WIDTH"] else { return snapshot }
+        let full = width == "full"
+        let percent = full ? 100 : Double(width) ?? 82
+        snapshot.userMessageBubbleWidthRatio = percent / 100
+        snapshot.botMessageBubbleWidthRatio = percent / 100
+        snapshot.userMessageFullWidth = full
+        snapshot.botMessageFullWidth = full
+        return snapshot
+    }()
 
     private var usesManualSteps: Bool {
         ProcessInfo.processInfo.arguments.contains("--chat-controls-ui-testing")
     }
 
     private static func initialMessages() -> [ChatMessageModel] {
+        if ProcessInfo.processInfo.arguments.contains("--chat-table-math-preview") {
+            let answer = #"""
+                ### The Quadratic Formula
+
+                For a quadratic equation $ax^2 + bx + c = 0$, the solutions are given by:
+
+                $$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$
+
+                The **discriminant** $\Delta = b^2 - 4ac$ tells us about the nature of the roots:
+
+                | Condition | Roots |
+                |-----------|-------|
+                | $\Delta > 0$ | Two distinct real roots |
+                | $\Delta = 0$ | One repeated real root |
+                | $\Delta < 0$ | Two complex conjugate roots |
+
+                For example, for $x^2 - 5x + 6 = 0$, we have:
+
+                $$\Delta = (-5)^2 - 4(1)(6) = 25 - 24 = 1 > 0$$
+
+                So the roots are real and distinct:
+
+                $$x = \frac{5 \pm 1}{2} \implies x = 3 \text{ or } x = 2$$
+                """#
+            return [ChatMessageModel(content: answer, isUser: false)]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--chat-wide-math-preview") {
+            let sum = (1...24).map { "x_{\($0)}" }.joined(separator: " + ")
+            let answer = """
+                Add the components of the vector.
+
+                The sum $\(sum)$ gives the total.
+
+                Here is the full expression.
+
+                $$\(sum)$$
+
+                All 24 terms are included.
+                """
+            return [ChatMessageModel(content: answer, isUser: false)]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--chat-math-preview") {
+            let series = #"""
+                **Series** · Adding the first $n$ positive integers gives a triangular number.
+
+                \[\sum_{k=1}^{n} k = \frac{n(n+1)}{2}\]
+                """#
+            return [
+                ChatMessageModel(content: "Can you give me a few examples from math class?", isUser: true),
+                ChatMessageModel(content: ChatFollowStressProfile.examples + "\n\n" + series, isUser: false)
+            ]
+        }
         if ProcessInfo.processInfo.arguments.contains("--chat-reply-in-history") {
             let earlierMessages = (1...16).map { index in
                 ChatMessageModel(content: "Earlier message \(index).", isUser: true)
@@ -62,12 +128,12 @@ struct StreamingChatUITestHost: View {
     }
 
     var body: some View {
+        let showsHeader = ProcessInfo.processInfo.arguments.contains("--chat-header-avatar")
         NavigationStack {
             ChatScreenView(
                 model: ChatScreenModel(
-                    messages: messages, botName: "Preview", appearance: .defaultValue,
-                    composer: .init(isGenerating: generating, isThinking: false,
-                                    sendButtonStyle: .defaultValue, placeholder: "Message"),
+                    messages: messages, botName: "Preview", appearance: appearance,
+                    composer: .init(isGenerating: generating, isThinking: false, placeholder: "Message"),
                     completedResponseCount: completedResponseCount
                 ),
                 bindings: ChatScreenBindings(inputText: $inputText, selectedMessageIDs: $selectedMessageIDs),
@@ -84,6 +150,14 @@ struct StreamingChatUITestHost: View {
             )
             .environment(\.chatSendAnimationEnabled, !ProcessInfo.processInfo.arguments.contains("--chat-disable-send-animation"))
             .dynamicTypeSize(ProcessInfo.processInfo.arguments.contains("--chat-accessibility-text") ? .accessibility3 : systemDynamicTypeSize)
+            .overlay {
+                if let stressProfile, generating, let reply = messages.last {
+                    ChatFollowStressProbe(profile: stressProfile, reply: reply, status: $stressStatus, finish: finish)
+                        .frame(width: 1, height: 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             .safeAreaInset(edge: .top) {
                 if usesManualSteps {
                     HStack {
@@ -120,19 +194,18 @@ struct StreamingChatUITestHost: View {
                     .disabled(!generating)
                 }
             }
-            .navigationTitle("Streaming preview")
+            .navigationTitle(showsHeader ? "" : "Streaming preview")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 Button("Send sample", action: send).disabled(generating)
+                    .accessibilityLabel(stressStatus)
                     .accessibilityIdentifier("streaming.send")
             }
             .toolbar {
-                if ProcessInfo.processInfo.arguments.contains("--chat-header-avatar") {
-                    ToolbarItem(placement: .principal) {
-                        ChatHeaderBar(bot: BotKey.defaultValue, isGenerating: generating,
-                                      showCharacterProfile: .constant(false))
-                    }
+                if showsHeader {
+                    ChatHeaderBar(bot: BotKey.defaultValue, isGenerating: generating,
+                                  showCharacterProfile: .constant(false))
                 }
             }
             .navigationDestination(isPresented: $showsSendDetails) {
@@ -141,6 +214,8 @@ struct StreamingChatUITestHost: View {
                     .navigationBarTitleDisplayMode(.inline)
             }
         }
+        // Honor the UI tests' dark fixture even when the simulator is in light mode.
+        .preferredColorScheme(UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" ? .dark : nil)
         .task {
             if ProcessInfo.processInfo.arguments.contains("--autoplay-streaming") {
                 try? await Task.sleep(for: .seconds(1))
@@ -166,7 +241,7 @@ struct StreamingChatUITestHost: View {
                 showsSendDetails = true
             }
         }
-        guard !usesManualSteps else { return }
+        guard !usesManualSteps, stressProfile == nil else { return }
         streamTask = Task { @MainActor in
             do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
             reply.appendChunk("<think>Preparing a formatted reply.", to: 0)
@@ -193,14 +268,8 @@ struct StreamingChatUITestHost: View {
 
     private func stop() {
         streamTask?.cancel()
-        if let reply = messages.last {
-            reply.finalizeThinkingNow()
-            reply.setStreaming(false)
-            _ = reply.discardEmptyCurrentVariant()
-            if reply.isDiscardableEmptyAssistantPlaceholder {
-                messages.removeAll { $0.id == reply.id }
-            }
-        }
+        let reply = messages.last
+        reply?.stopStreaming(in: &messages)
         generating = false
     }
 

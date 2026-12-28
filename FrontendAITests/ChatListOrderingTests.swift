@@ -23,10 +23,8 @@ struct ChatListOrderingTests {
         )
         let emptyHistory = ChatHistory(messages: [], date: now.addingTimeInterval(60), bot: empty)
 
-        let ordered = ChatListOrdering.byLastConversation(
-            [empty, older, newer],
-            histories: [olderHistory, newerHistory, emptyHistory]
-        )
+        let bots = [empty, older, newer]
+        let ordered = ChatListOrdering(bots: bots, histories: [olderHistory, newerHistory, emptyHistory]).byLastConversation(bots)
         #expect(ordered.map(\.id) == [newer.id, older.id, empty.id])
     }
 
@@ -50,10 +48,8 @@ struct ChatListOrderingTests {
             bot: other
         )
 
-        let ordered = ChatListOrdering.byLastConversation(
-            [other, branching],
-            histories: [branchOne, otherHistory, branchTwo]
-        )
+        let bots = [other, branching]
+        let ordered = ChatListOrdering(bots: bots, histories: [branchOne, otherHistory, branchTwo]).byLastConversation(bots)
         #expect(ordered.map(\.id) == [branching.id, other.id])
     }
 
@@ -70,10 +66,26 @@ struct ChatListOrderingTests {
             ChatMessageEntity(text: "another branch", isUser: false, index: 0, timestamp: now)
         ], date: now.addingTimeInterval(300), bot: bot)
 
-        #expect(latestChatPreview(for: bot, histories: [history, other]).subtitle == "You: first winner")
-        #expect(latestChatPreview(for: bot, histories: [other, history]).subtitle == "Luna: another branch")
+        #expect(ChatListOrdering(bots: [bot], histories: [history, other]).preview(for: bot).subtitle == "You: first winner")
+        #expect(ChatListOrdering(bots: [bot], histories: [other, history]).preview(for: bot).subtitle == "Luna: another branch")
         other.messages[0].timestamp = now.addingTimeInterval(-10)
-        #expect(latestChatPreview(for: bot, histories: [other, history]).subtitle == "You: first winner")
+        #expect(ChatListOrdering(bots: [bot], histories: [other, history]).preview(for: bot).subtitle == "You: first winner")
+    }
+
+    @Test func blankTrailingPlaceholderDoesNotMoveAChatAheadOfItsPreviewDate() {
+        let older = makeBot("Older")
+        let newer = makeBot("Newer")
+        let bots = [older, newer]
+        let histories = [
+            ChatHistory(messages: [
+                ChatMessageEntity(text: "First", isUser: true, index: 0, timestamp: .distantPast),
+                ChatMessageEntity(text: " ", isUser: false, index: 1, timestamp: .distantFuture)
+            ], bot: older),
+            ChatHistory(messages: [ChatMessageEntity(text: "New", isUser: true, index: 0)], bot: newer)
+        ]
+        let order = ChatListOrdering(bots: bots, histories: histories)
+        #expect(order.byLastConversation(bots).map(\.id) == [newer.id, older.id])
+        #expect(order.preview(for: older).subtitle == "You: First")
     }
 
     @Test func previewDisplaysFailureOnlyRepliesAndFallsBackForBlankHistories() throws {
@@ -86,9 +98,9 @@ struct ChatListOrderingTests {
         let history = ChatHistory(messages: [
             message, ChatMessageEntity(text: "\n ", isUser: false, index: 2)
         ], bot: bot)
-        #expect(latestChatPreview(for: bot, histories: [history]).subtitle == "Luna: \(failure.title)")
+        #expect(ChatListOrdering(bots: [bot], histories: [history]).preview(for: bot).subtitle == "Luna: \(failure.title)")
         message.variantFailureData = nil
-        #expect(latestChatPreview(for: bot, histories: [history]).subtitle == "No messages yet")
+        #expect(ChatListOrdering(bots: [bot], histories: [history]).preview(for: bot).subtitle == "No messages yet")
     }
 
     private func makeBot(_ name: String) -> BotModel {

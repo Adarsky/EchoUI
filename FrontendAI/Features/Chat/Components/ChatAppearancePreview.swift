@@ -32,6 +32,7 @@ struct ChatAppearancePreview: View {
                 }
                 .accessibilityHidden(true)
             }
+            ChatSnowfall()
         }
         .clipShape(.rect(cornerRadius: 16))
         .accessibilityElement(children: .contain)

@@ -7,6 +7,27 @@ enum StoreBackupValidation {
     /// Reads only the supplied backup. Migration and validation run on a disposable copy,
     /// so an incompatible store never replaces or modifies the active database.
     static func preparedCopy(of storeURL: URL) throws -> URL {
+        let candidate = try validatedCopy(of: storeURL)
+        let directory = candidate.deletingLastPathComponent()
+        let manager = FileManager.default
+        do {
+            // Checkpoint any changes made by lightweight migration without
+            // duplicating the entire multi-gigabyte store a second time.
+            try PortableStoreSnapshot.removeLegacyKeys(at: candidate)
+            try SQLiteStoreSnapshot.makeStandalone(at: candidate)
+            return candidate
+        } catch {
+            try? manager.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    static func validate(_ storeURL: URL) throws {
+        let copy = try validatedCopy(of: storeURL)
+        try? FileManager.default.removeItem(at: copy.deletingLastPathComponent())
+    }
+
+    private static func validatedCopy(of storeURL: URL) throws -> URL {
         let fileManager = FileManager.default
         let directory = fileManager.temporaryDirectory
             .appendingPathComponent("ValidatedStore-\(UUID().uuidString)", isDirectory: true)
@@ -16,24 +37,12 @@ enum StoreBackupValidation {
             guard fileManager.fileExists(atPath: storeURL.path) else { throw PortableStoreBackupError.noStoreFile }
             let originals = StoreBackupManager.storeFileURLs(for: storeURL)
             let destinations = StoreBackupManager.storeFileURLs(for: candidate)
-            var remainingBytes = PortableStoreBackup.maximumStoreByteCount
             for (source, destination) in zip(originals, destinations) where fileManager.fileExists(atPath: source.path) {
-                try Task.checkCancellation()
-                remainingBytes -= try PortableStoreBackup.copyBoundedFile(
-                    from: source, to: destination, maximumByteCount: remainingBytes
-                )
+                try PortableStoreBackup.copyStoreFile(from: source, to: destination)
             }
             try checkIntegrity(at: candidate)
-            try checkSchemaAndMigrate(at: candidate)
-            // Produce one self-contained file, including any additive migration in its WAL.
-            let snapshot = directory.appendingPathComponent("Validated.store")
-            try SQLiteStoreSnapshot.writeSnapshot(
-                from: candidate, to: snapshot, maximumByteCount: PortableStoreBackup.maximumStoreByteCount
-            )
-            for file in destinations where fileManager.fileExists(atPath: file.path) {
-                try fileManager.removeItem(at: file)
-            }
-            try fileManager.moveItem(at: snapshot, to: candidate)
+            try autoreleasepool { try checkSchemaAndMigrate(at: candidate) }
+            try Task.checkCancellation()
             return candidate
         } catch {
             try? fileManager.removeItem(at: directory)
@@ -41,16 +50,12 @@ enum StoreBackupValidation {
         }
     }
 
-    static func validate(_ storeURL: URL) throws {
-        let copy = try preparedCopy(of: storeURL)
-        try? FileManager.default.removeItem(at: copy.deletingLastPathComponent())
-    }
-
     private static func checkIntegrity(at url: URL) throws {
         var database: OpaquePointer?
         let status = sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
         defer { if let database { sqlite3_close(database) } }
         guard status == SQLITE_OK, let database else { throw PortableStoreBackupError.invalidStoreFile }
+        sqlite3_progress_handler(database, 10_000, { _ in Task.isCancelled ? 1 : 0 }, nil)
         sqlite3_limit(database, SQLITE_LIMIT_LENGTH, 96 * 1_024 * 1_024)
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, "PRAGMA quick_check", -1, &statement, nil) == SQLITE_OK,

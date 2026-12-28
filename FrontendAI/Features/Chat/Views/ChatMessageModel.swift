@@ -112,23 +112,22 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     }
 
     private struct VariantStorage {
-        var rawContent: String
         var displayContent: String
         var thinkingContent: String
-        var hasLeadingThink: Bool
         var parserState: ThinkingParserState
+        var hasLeadingThink: Bool { parserState.hasLeadingThink }
         var thinkingStartedAt: Date?
         var thinkingClosedAt: Date?
         var failure: ChatReplyFailure?
         var revealedSpoilers: Set<Int> = []
 
-        init(rawContent: String, failure: ChatReplyFailure? = nil) {
-            let parsed = ThinkingParserState.parsed(from: rawContent)
-            self.rawContent = rawContent
-            self.displayContent = parsed.chunk.displayContent
-            self.thinkingContent = parsed.chunk.thinkingContent
-            self.hasLeadingThink = parsed.state.hasLeadingThink
-            self.parserState = parsed.state
+        init(rawContent: String, isUser: Bool, failure: ChatReplyFailure? = nil) {
+            // A user can send literal tags, including an incomplete opening tag.
+            var parser = ThinkingParserState(mode: isUser ? .normal : .undecided)
+            let parsed = parser.consume(rawContent)
+            self.displayContent = parsed.displayContent
+            self.thinkingContent = parsed.thinkingContent
+            self.parserState = parser
             self.thinkingStartedAt = nil
             self.thinkingClosedAt = nil
             self.failure = failure
@@ -138,7 +137,6 @@ final class ChatMessageModel: ObservableObject, Identifiable {
             let now = Date()
 
             failure = nil
-            rawContent.append(chunk)
             let parsed = parserState.consume(chunk)
 
             if parserState.hasLeadingThink && thinkingStartedAt == nil {
@@ -150,7 +148,6 @@ final class ChatMessageModel: ObservableObject, Identifiable {
 
             displayContent.append(parsed.displayContent)
             thinkingContent.append(parsed.thinkingContent)
-            hasLeadingThink = parserState.hasLeadingThink
         }
 
         var thinkingStatusText: String {
@@ -216,12 +213,14 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     let id: UUID
     let isUser: Bool
     let isGreeting: Bool
+    let attachments: [ChatAttachment]
     var timestamp: Date
     private(set) var sendAnimationPending: Bool
 
     @Published private var variants: [VariantStorage]
     @Published var currentIndex: Int = 0
     @Published private(set) var streamingStartedAt: Date?
+    private var regeneration: (previousIndex: Int, startedAt: Date)?
 
     var isStreaming: Bool { streamingStartedAt != nil }
 
@@ -236,46 +235,53 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         variants[currentIndex].revealedSpoilers.insert(id)
     }
 
-    var content: String {
-        guard variants.indices.contains(currentIndex) else { return variants.first?.displayContent ?? "" }
-        return variants[currentIndex].displayContent
+    private var selectedVariant: VariantStorage? {
+        variants.indices.contains(currentIndex) ? variants[currentIndex] : variants.first
     }
 
-    var thinkingContent: String {
-        guard variants.indices.contains(currentIndex) else { return variants.first?.thinkingContent ?? "" }
-        return variants[currentIndex].thinkingContent
+    var content: String { selectedVariant?.displayContent ?? "" }
+    var thinkingContent: String { selectedVariant?.thinkingContent ?? "" }
+    var hasThinkingContent: Bool { selectedVariant?.hasLeadingThink ?? false }
+    var thinkingStatusText: String { selectedVariant?.thinkingStatusText ?? "thinking" }
+    var thinkingDurationText: String? { selectedVariant?.thinkingDurationText }
+    var isThinkingInProgress: Bool { selectedVariant?.isThinkingInProgress ?? false }
+    var failure: ChatReplyFailure? { selectedVariant?.failure }
+
+    /// Ephemeral UI state for a finished response. The database, search index
+    /// and subsequent requests still see only the answer.
+    struct ThinkingPanel {
+        let messageID: UUID
+        let index: Int
+        let answer: String
+        let text: String
+        let started: Date?
+        let ended: Date?
     }
 
-    var hasThinkingContent: Bool {
-        guard variants.indices.contains(currentIndex) else { return variants.first?.hasLeadingThink ?? false }
-        return variants[currentIndex].hasLeadingThink
+    @MainActor
+    var finishedThinkingPanel: ThinkingPanel? {
+        guard !isStreaming, !isUser, let variant = selectedVariant, variant.hasLeadingThink,
+              !variant.thinkingContent.isEmpty, !variant.isEmptyPlaceholder, variant.failure == nil else { return nil }
+        return ThinkingPanel(messageID: id, index: currentIndex, answer: variant.displayContent,
+                             text: variant.thinkingContent, started: variant.thinkingStartedAt, ended: variant.thinkingClosedAt)
     }
 
-    var thinkingStatusText: String {
-        guard variants.indices.contains(currentIndex) else { return variants.first?.thinkingStatusText ?? "thinking" }
-        return variants[currentIndex].thinkingStatusText
-    }
-
-    var thinkingDurationText: String? {
-        guard variants.indices.contains(currentIndex) else { return variants.first?.thinkingDurationText }
-        return variants[currentIndex].thinkingDurationText
-    }
-
-    var isThinkingInProgress: Bool {
-        guard variants.indices.contains(currentIndex) else { return variants.first?.isThinkingInProgress ?? false }
-        return variants[currentIndex].isThinkingInProgress
-    }
-
-    var failure: ChatReplyFailure? {
-        guard variants.indices.contains(currentIndex) else { return variants.first?.failure }
-        return variants[currentIndex].failure
+    @MainActor
+    func restoreThinkingPanel(_ panel: ThinkingPanel) {
+        guard id == panel.messageID, !isStreaming, !isUser, variants.indices.contains(panel.index) else { return }
+        var variant = variants[panel.index]
+        guard variant.displayContent == panel.answer, variant.failure == nil, !variant.hasLeadingThink else { return }
+        variant.parserState = ThinkingParserState(mode: .afterThinking, hasLeadingThink: true)
+        variant.thinkingContent = panel.text
+        variant.thinkingStartedAt = panel.started
+        variant.thinkingClosedAt = panel.ended
+        variants[panel.index] = variant
     }
 
     var isWaitingForResponse: Bool {
         !isUser
             && isStreaming
             && failure == nil
-            && !isThinkingInProgress
             && content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -327,6 +333,7 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         id = saved.id
         isUser = saved.isUser
         isGreeting = saved.isGreeting
+        attachments = saved.attachments
         timestamp = saved.timestamp
         sendAnimationPending = false
         variants = saved.variants
@@ -344,7 +351,8 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         messageFormatVersion: Int? = nil,
         variantFailureData: Data? = nil,
         animatesSend: Bool = false,
-        isGreeting: Bool = false
+        isGreeting: Bool = false,
+        attachments: [ChatAttachment] = []
     ) {
         let initialVariantTexts = (variants?.isEmpty == false ? variants : [content]) ?? [content]
         let clampedIndex = max(0, min(currentIndex, initialVariantTexts.count - 1))
@@ -354,7 +362,7 @@ final class ChatMessageModel: ObservableObject, Identifiable {
             failureData: variantFailureData,
             allowsLegacyEnvelope: restorePersistedFailures && !isUser
         ).map { restored in
-            return VariantStorage(rawContent: restored.content, failure: restored.failure)
+            return VariantStorage(rawContent: restored.content, isUser: isUser, failure: restored.failure)
         }
         var restoredIndex = clampedIndex
 
@@ -374,6 +382,7 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         self.id = id
         self.isUser = isUser
         self.isGreeting = !isUser && isGreeting
+        self.attachments = isUser ? attachments : []
         self.timestamp = timestamp
         self.sendAnimationPending = isUser && animatesSend
         self.variants = restoredVariants
@@ -390,6 +399,9 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     func appendChunk(_ chunk: String, to variant: Int) {
         guard variants.indices.contains(variant) else { return }
         variants[variant].appendChunk(chunk)
+        if variant == currentIndex, regeneration != nil, !variants[variant].isEmptyPlaceholder {
+            commitRegeneration()
+        }
         // Prepare already-visible content once per transport batch, before SwiftUI reads it.
         if variant == currentIndex, markdownRenderer.parseCount > 0 {
             _ = markdownRenderer.render(content, isStreaming: isStreaming)
@@ -398,8 +410,27 @@ final class ChatMessageModel: ObservableObject, Identifiable {
 
     @MainActor
     func addNewVariant() {
-        variants.append(VariantStorage(rawContent: ""))
+        regeneration = (currentIndex, .now)
+        variants.append(VariantStorage(rawContent: "", isUser: isUser))
         currentIndex = variants.count - 1
+    }
+
+    private func commitRegeneration() {
+        guard let regeneration else { return }
+        timestamp = regeneration.startedAt
+        self.regeneration = nil
+    }
+
+    @MainActor
+    func stopStreaming(in messages: inout [ChatMessageModel]) {
+        finalizeThinkingNow()
+        setStreaming(false)
+        _ = discardEmptyCurrentVariant()
+        // A stopped thinking panel can still offer Retry in this session.
+        // Persistence and the next request both continue to omit it.
+        if isDiscardableEmptyAssistantPlaceholder, !thinkingContent.contains(where: { !$0.isWhitespace }) {
+            messages.removeAll { $0.id == id }
+        }
     }
 
     @MainActor
@@ -411,7 +442,8 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         }
 
         variants.remove(at: currentIndex)
-        currentIndex = min(currentIndex, variants.count - 1)
+        currentIndex = min(regeneration?.previousIndex ?? currentIndex, variants.count - 1)
+        regeneration = nil
         return true
     }
 
@@ -424,7 +456,8 @@ final class ChatMessageModel: ObservableObject, Identifiable {
     @MainActor
     func replaceCurrentVariant(with text: String) {
         guard !isStreaming, variants.indices.contains(currentIndex) else { return }
-        variants[currentIndex] = VariantStorage(rawContent: text)
+        variants[currentIndex] = VariantStorage(rawContent: text, isUser: isUser)
+        commitRegeneration()
     }
 
     @MainActor
@@ -453,12 +486,8 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         guard variants.indices.contains(currentIndex) else { return }
         variants[currentIndex].finalizeThinkingIfNeeded(at: .now)
         variants[currentIndex].failure = failure
+        commitRegeneration()
         setStreaming(false)
-    }
-
-    @MainActor
-    func touchTimestamp(_ value: Date = Date()) {
-        timestamp = value
     }
 
     @MainActor
@@ -466,7 +495,7 @@ final class ChatMessageModel: ObservableObject, Identifiable {
         let retainedIndices = variants.indices.filter { isUser || !variants[$0].isEmptyPlaceholder }
         guard !retainedIndices.isEmpty else { return nil }
 
-        let selectedIndex = max(0, min(currentIndex, variants.count - 1))
+        let selectedIndex = regeneration?.previousIndex ?? currentIndex
         let persistedIndex = retainedIndices.firstIndex(of: selectedIndex)
             ?? retainedIndices.count - 1
         let storedVariants = retainedIndices.map { index in
@@ -488,15 +517,7 @@ final class ChatMessageModel: ObservableObject, Identifiable {
 
 enum TokenUsageEstimator {
     static func estimatedTokenCount(for message: ChatMessageEntity) -> Int {
-        let textCount = estimatedTokenCount(for: message.selectedStoredVariant.content)
-        let variantCount = message.variants == nil ? 0 : message.storedVariants.reduce(0) {
-            $0 + estimatedTokenCount(for: $1.content)
-        }
-        return textCount + variantCount
-    }
-
-    static func estimatedTokenCount(for message: ChatMessageModel) -> Int {
-        estimatedTokenCount(for: message.content)
+        message.usageTexts.reduce(0) { $0 + estimatedTokenCount(for: $1) }
     }
 
     static func estimatedTokenCount(for text: String) -> Int {

@@ -5,6 +5,7 @@ struct ChatArchiveView: View {
     let scope: ChatArchiveScope
     let openChat: (UUID) -> Void
 
+    @EnvironmentObject private var apiManager: APIManager
     @Query private var bots: [BotModel]
     @Query private var folders: [ChatFolder]
     @Query private var histories: [ChatHistory]
@@ -13,15 +14,13 @@ struct ChatArchiveView: View {
     @State private var showsRestoreError = false
 
     var body: some View {
-        let archivedBots = ChatListOrdering.byLastConversation(
-            scope.archivedBots(from: bots, folders: folders, isPrivateAccessUnlocked: privateChatAccess.isUnlocked),
-            histories: histories
-        )
-        let historiesByBotID = Dictionary(grouping: histories, by: \.botID)
+        let archived = scope.archivedBots(from: bots, folders: folders, isPrivateAccessUnlocked: privateChatAccess.isUnlocked)
+        let order = ChatListOrdering(bots: archived, histories: histories)
+        let archivedBots = order.byLastConversation(archived)
 
         List {
             ForEach(archivedBots) { bot in
-                let preview = latestChatPreview(for: bot, histories: historiesByBotID[bot.id] ?? [])
+                let preview = order.preview(for: bot)
                 Button {
                     openChat(bot.id)
                 } label: {
@@ -31,6 +30,7 @@ struct ChatArchiveView: View {
                         date: preview.dateText,
                         isPinned: false,
                         draft: ChatDraftStore.loadDraft(for: bot.id),
+                        isGenerating: apiManager.replySessions.isGenerating(for: bot.id),
                         avatarImage: bot.avatarImage
                     )
                     .contentShape(Rectangle())

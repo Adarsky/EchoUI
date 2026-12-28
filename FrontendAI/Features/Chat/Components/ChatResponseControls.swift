@@ -10,7 +10,20 @@ struct ChatResponseControls: View {
     let next: () -> Void
     let regenerate: () -> Void
 
-    @ScaledMetric(relativeTo: .body) private var buttonDiameter: CGFloat = 32
+    @ScaledMetric(relativeTo: .body) private var buttonDiameter: CGFloat = ChatResponseControls.defaultButtonDiameter
+    private static let defaultButtonDiameter: CGFloat = 32
+
+    /// Reserve exactly the space the actions will occupy without rendering their glass or hit targets.
+    struct ReservedSpace: View {
+        @ScaledMetric(relativeTo: .body) private var diameter: CGFloat = ChatResponseControls.defaultButtonDiameter
+
+        var body: some View {
+            Color.clear
+                .frame(height: max(ChatMessageActionButton.minimumHitDiameter, diameter))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
 
     var body: some View {
         let hitInset = max(0, (ChatMessageActionButton.minimumHitDiameter - buttonDiameter) / 2)

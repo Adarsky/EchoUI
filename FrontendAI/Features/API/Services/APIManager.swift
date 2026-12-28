@@ -5,16 +5,35 @@ import SwiftUI
 @MainActor
 class APIManager: ObservableObject {
     let balanceCache = OpenRouterBalanceCache()
+    let characterModelCatalog: CharacterModelCatalog
+    let modelCapabilities: ModelCapabilitiesStore
+    let replySessions: ChatReplySessions
+    let compactor: ChatCompactor
 
     @Published var selectedServer: APIServer? {
         didSet {
+            if oldValue !== selectedServer { characterModelCatalog.reset() }
             selectedServerUUID = selectedServer?.uuid.uuidString ?? ""
         }
     }
 
     @AppStorage("selectedServerUUID") private var selectedServerUUID: String = ""
 
-    init() {}
+    init(
+        defaults: UserDefaults = .standard,
+        replySessions: ChatReplySessions? = nil,
+        compactor: ChatCompactor = ChatCompactor(),
+        fetchProperties: @escaping (APIModelCatalogRequest, String) async throws -> ModelCapabilities = {
+            try await $0.fetchProperties(modelID: $1)
+        },
+        fetchModels: @escaping (APIModelCatalogRequest) async throws -> [OpenRouterModel] = { try await $0.fetchModels() }
+    ) {
+        self.replySessions = replySessions ?? ChatReplySessions()
+        self.compactor = compactor
+        _selectedServerUUID = AppStorage(wrappedValue: "", "selectedServerUUID", store: defaults)
+        characterModelCatalog = CharacterModelCatalog(defaults: defaults, fetch: fetchModels)
+        modelCapabilities = ModelCapabilitiesStore(defaults: defaults, fetchProperties: fetchProperties, fetchModels: fetchModels)
+    }
 
     func restoreLastSelectedServer(from servers: [APIServer]) {
         guard let uuid = UUID(uuidString: selectedServerUUID) else { return }

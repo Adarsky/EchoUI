@@ -2,12 +2,8 @@ import Foundation
 import SwiftData
 
 enum PersonaOrganization {
-    static func roots(in personas: [PersonaModel]) -> [PersonaModel] {
-        let ids = Set(personas.map(\.id))
-        return sorted(personas.filter { persona in
-            guard let parentID = persona.parentPersonaID else { return true }
-            return parentID == persona.id || !ids.contains(parentID)
-        })
+    static func rows(in personas: [PersonaModel], expanded: Set<UUID>) -> [BranchListEntry<PersonaModel>] {
+        BranchListEntry.visible(in: sorted(personas), expanded: expanded, key: { $0.id }, parent: \.parentPersonaID)
     }
 
     static func children(of parentID: UUID, in personas: [PersonaModel]) -> [PersonaModel] {

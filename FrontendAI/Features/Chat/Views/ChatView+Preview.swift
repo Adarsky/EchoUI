@@ -129,15 +129,4 @@ private func chatViewPreview(messages: [ChatMessageModel]) -> some View {
     .environment(PersonaManager())
 }
 
-private let chatViewPreviewModelContainer: ModelContainer = {
-    let schema = Schema([
-        BotModel.self,
-        APIServer.self,
-        ChatHistory.self,
-        ChatFolder.self,
-        ChatMessageEntity.self,
-        PersonaModel.self
-    ])
-    let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
-    return try! ModelContainer(for: schema, configurations: [configuration])
-}()
+private let chatViewPreviewModelContainer = StoreSchema.previewContainer()

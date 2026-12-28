@@ -78,7 +78,7 @@ enum OpenRouterBalanceService {
         guard (200..<300).contains(httpResponse.statusCode) else {
             throw OpenRouterBalanceServiceError.server(
                 statusCode: httpResponse.statusCode,
-                message: userFacingServerMessage(statusCode: httpResponse.statusCode, data: data)
+                message: OpenRouterHTTPError.message(statusCode: httpResponse.statusCode, data: data)
             )
         }
 
@@ -111,7 +111,7 @@ enum OpenRouterBalanceService {
 
     private static func parseNumber(_ value: Any?) -> Decimal? {
         let text: String
-        if let number = value as? NSNumber {
+        if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
             text = number.stringValue
         } else if let string = value as? String, Double(string)?.isFinite == true {
             text = string
@@ -119,84 +119,5 @@ enum OpenRouterBalanceService {
             return nil
         }
         return Decimal(string: text, locale: Locale(identifier: "en_US_POSIX"))
-    }
-
-    private static func userFacingServerMessage(statusCode: Int, data: Data) -> String? {
-        switch statusCode {
-        case 401, 403:
-            return "Authentication failed. Check your OpenRouter API key."
-        case 404:
-            return "OpenRouter endpoint was not found."
-        case 408, 504:
-            return "OpenRouter timed out. Please try again."
-        case 429:
-            return "OpenRouter rate limit reached. Please retry shortly."
-        case 500...599:
-            return "OpenRouter is currently unavailable."
-        default:
-            break
-        }
-
-        if let parsed = parseStructuredErrorMessage(from: data) {
-            return parsed
-        }
-
-        if (400..<500).contains(statusCode) {
-            return "OpenRouter rejected the request."
-        }
-
-        return nil
-    }
-
-    private static func parseStructuredErrorMessage(from data: Data) -> String? {
-        guard !data.isEmpty else { return nil }
-
-        if
-            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let error = root["error"] as? [String: Any]
-        {
-            if let message = error["message"] as? String {
-                return sanitizedMessageForDisplay(message)
-            }
-        }
-
-        if
-            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let message = root["message"] as? String
-        {
-            return sanitizedMessageForDisplay(message)
-        }
-
-        return nil
-    }
-
-    private static func sanitizedMessageForDisplay(_ raw: String) -> String? {
-        let normalized = raw
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        guard !normalized.isEmpty else { return nil }
-
-        let lowercased = normalized.lowercased()
-        let blockedTokens = [
-            "<script",
-            "file://",
-            "/users/",
-            "/var/",
-            "begin private key",
-            "secret=",
-            "token=",
-            "authorization:"
-        ]
-        if blockedTokens.contains(where: { lowercased.contains($0) }) {
-            return nil
-        }
-
-        let maxCount = 140
-        if normalized.count > maxCount {
-            return String(normalized.prefix(maxCount)) + "…"
-        }
-        return normalized
     }
 }

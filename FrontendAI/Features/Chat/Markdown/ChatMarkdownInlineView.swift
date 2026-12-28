@@ -7,9 +7,16 @@ struct ChatMarkdownInlineView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(parts) { part in
-                if let url = part.imageURL {
+                if let math = part.displayMath {
                     if let id = part.spoilerID, !revealedSpoilers.contains(id) {
-                        ChatMarkdownInlineText(text: imagePlaceholder(spoilerID: id))
+                        ChatMarkdownInlineText(text: placeholder("Hidden formula", spoilerID: id))
+                    } else {
+                        ChatMathDisplayView(expression: math)
+                            .chatEmbeddedText()
+                    }
+                } else if let url = part.imageURL {
+                    if let id = part.spoilerID, !revealedSpoilers.contains(id) {
+                        ChatMarkdownInlineText(text: placeholder("Hidden image", spoilerID: id))
                     } else {
                         ChatMarkdownImageView(url: url, alternative: String(part.text.characters))
                     }
@@ -21,8 +28,8 @@ struct ChatMarkdownInlineView: View {
         }
     }
 
-    private func imagePlaceholder(spoilerID: Int) -> AttributedString {
-        var placeholder = AttributedString("Hidden image")
+    private func placeholder(_ label: String, spoilerID: Int) -> AttributedString {
+        var placeholder = AttributedString(label)
         placeholder[ChatSpoilerAttribute.self] = spoilerID
         return placeholder
     }

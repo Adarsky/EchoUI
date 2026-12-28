@@ -668,7 +668,7 @@ struct FrontendAITests {
         #expect(messagesAfterReplacement.count == 1)
         #expect(messagesAfterReplacement.first?.text == "Replacement")
 
-        ChatHistoryPersistence.delete(history, context: context)
+        try ChatHistoryPersistence.delete([history], context: context)
         try context.save()
 
         #expect(try context.fetchCount(FetchDescriptor<ChatHistory>()) == 0)

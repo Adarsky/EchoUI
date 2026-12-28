@@ -5,6 +5,37 @@ import UIKit
 @testable import FrontendAI
 
 struct ChatAppearanceThemeTests {
+    @Test func fallingSnowIsIndependentOfThemesAndAppearanceScopes() throws {
+        let suite = "ChatAppearanceThemeTests.snow.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let key = ChatAppearanceStorageKeys.snowEnabled
+        #expect(!ChatAppearanceDefaults.snowEnabled)
+        defaults.set(true, forKey: key)
+        let theme = try #require(ChatAppearancePresetStore.load(defaults: defaults).first)
+        let bot = UUID()
+        for scope in ChatAppearanceScopeKind.allCases {
+            ChatAppearancePresetStore.apply(theme, to: scope, botID: bot, chatID: "one", defaults: defaults)
+            #expect(defaults.bool(forKey: key))
+            ChatAppearanceStore.save(.defaultValue, to: scope, botID: bot, chatID: "one", defaults: defaults)
+            #expect(defaults.bool(forKey: key))
+            ChatAppearanceStore.reset(scope: scope, botID: bot, chatID: "one", defaults: defaults)
+            #expect(defaults.bool(forKey: key))
+        }
+    }
+
+    @Test func savedStylesOmitSnowAndIgnoreLegacySnowFlags() throws {
+        var original = ChatAppearanceSnapshot.defaultValue
+        original.botBubbleOpacity = 0.53
+        let data = try JSONEncoder().encode(original)
+        var payload = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(!payload.keys.contains("snowEnabled"))
+        payload["snowEnabled"] = true
+        let legacy = try JSONSerialization.data(withJSONObject: payload)
+        #expect(try JSONDecoder().decode(ChatAppearanceSnapshot.self, from: legacy) == original)
+    }
+
     @Test func starterThemesPersistOnceAndRespectAnExistingLibrary() throws {
         let suite = "ChatAppearanceThemeTests.start.\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: suite))

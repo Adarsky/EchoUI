@@ -66,6 +66,6 @@ struct WallpaperPhotoPicker: ViewModifier {
     @concurrent
     private static func load(_ item: PhotosPickerItem) async -> UIImage? {
         guard let data = try? await item.loadTransferable(type: Data.self), !Task.isCancelled else { return nil }
-        return UIImage(data: data)?.normalizedForWallpaperEditing()
+        return UIImage(data: data)?.normalizedForEditing()
     }
 }

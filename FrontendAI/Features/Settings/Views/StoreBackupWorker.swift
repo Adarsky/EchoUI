@@ -12,10 +12,18 @@ actor StoreBackupWorker {
     func export(
         files: [StoreRecoveryFileSnapshot],
         snapshotLiveStore: Bool,
-        prefix: String = "FrontendAI"
+        prefix: String = "FrontendAI",
+        includeAppData: Bool = false,
+        password: String? = nil,
+        encryptionEvent: (@Sendable (BackupEncryptionEvent) -> Void)? = nil,
+        progress: (@Sendable (Double) -> Void)? = nil
     ) throws -> FrontendAIBackupDocument {
         try Task.checkCancellation()
-        let url = try PortableStoreBackup.makeBackupFile(from: files, snapshotLiveStore: snapshotLiveStore)
+        let url = try PortableStoreBackup.makeBackupFile(
+            from: files, snapshotLiveStore: snapshotLiveStore,
+            includeAppData: includeAppData, password: password,
+            encryptionEvent: encryptionEvent, progress: progress
+        )
         do {
             try Task.checkCancellation()
             let destination = url.deletingLastPathComponent()
@@ -36,15 +44,18 @@ actor StoreBackupWorker {
         try LocalStoreBackup.create(from: files)
     }
 
-    func importFile(at url: URL) throws -> StoreBackupSnapshot {
+    func importFile(
+        at url: URL, password: String? = nil, progress: (@Sendable (Double) -> Void)? = nil
+    ) throws -> StoreBackupSnapshot {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         try Task.checkCancellation()
-        return try PortableStoreBackup.importBackupFile(at: url)
+        return try PortableStoreBackup.importBackupFile(at: url, password: password, progress: progress)
     }
 
     func validate(_ backup: StoreBackupSnapshot) throws {
         try Task.checkCancellation()
+        try StoreBackupCleanup.validateDirectory(backup.url, storeURL: StoreRecoveryManager.defaultStoreURL())
         try StoreBackupValidation.validate(backup.url.appendingPathComponent("FrontendAI.store"))
         try Task.checkCancellation()
     }

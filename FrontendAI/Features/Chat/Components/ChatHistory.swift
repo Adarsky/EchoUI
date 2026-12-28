@@ -11,6 +11,10 @@ class ChatHistory {
 
     var branchedAt: Date?
     var branchPointMessageID: UUID?
+    var storyTitle: String?
+    var storyCover: Data?
+    var scenarioPrompt: String?
+    var contextMemoryData: Data?
 
     @Attribute
     var messages: [ChatMessageEntity]
@@ -96,6 +100,11 @@ class ChatMessageEntity: Identifiable {
     // Nil denotes the old text/envelope format. Version 2 keeps errors separate.
     var messageFormatVersion: Int?
     var variantFailureData: Data?
+    var bookmarkedAt: Date?
+    var bookmarkVariant: Int?
+    var momentDesignData: Data?
+    var attachmentIndex: Data?
+    @Relationship(deleteRule: .cascade) var media: [ChatMediaBlob] = []
 
     init(
         id: UUID = UUID(),
@@ -121,17 +130,32 @@ class ChatMessageEntity: Identifiable {
         self.variantFailureData = variantFailureData
     }
 
-    func isGreetingMessage(matching greeting: String) -> Bool {
+    func isGreetingMessage(matching greeting: String, isFirst: Bool? = nil) -> Bool {
         guard !isUser else { return false }
         if let isGreeting { return isGreeting }
-        guard index == 0 else { return false }
-        guard let original = storedVariants.first else { return false }
-        return original.failure == nil &&
-            CharacterTextFormatting.normalized(original.content) == CharacterTextFormatting.normalized(greeting)
+        guard isFirst ?? (index == 0), let original = storedVariants.first, original.failure == nil else { return false }
+        // Old stores treated /n as a newline even before lowercase letters.
+        // Recreate that behavior only for matching, never when displaying or sending the text.
+        func legacyText(_ text: String) -> String {
+            CharacterTextFormatting.normalized(text.replacing("/n", with: "\n"))
+        }
+        return legacyText(original.content) == legacyText(greeting)
     }
 
     var displayText: String {
-        selectedStoredVariant.displayText
+        let value = selectedStoredVariant.displayText
+        if attachmentIndex != nil && value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ChatAttachment.summary(attachments)
+        }
+        return value
+    }
+
+    var usageTexts: [String] {
+        guard variants?.isEmpty == false else { return [selectedStoredVariant.content] }
+        let alternatives = storedVariants.map(\.content)
+        // Version 2 mirrors the selected variant in text. Older stores may keep it separately.
+        if messageFormatVersion == ChatMessagePersistenceValues.currentFormatVersion { return alternatives }
+        return [selectedStoredVariant.content] + alternatives
     }
 
     var storedVariants: [ChatStoredVariant] {
@@ -144,9 +168,11 @@ class ChatMessageEntity: Identifiable {
     }
 
     var selectedStoredVariant: ChatStoredVariant {
-        let storedText = ChatStoredVariant.restore(texts: [text], formatVersion: messageFormatVersion,
-                                                   failureData: nil, allowsLegacyEnvelope: !isUser)[0]
-        guard messageFormatVersion == ChatMessagePersistenceValues.currentFormatVersion else { return storedText }
+        guard messageFormatVersion == ChatMessagePersistenceValues.currentFormatVersion else {
+            return ChatStoredVariant.restore(texts: [text], formatVersion: messageFormatVersion,
+                                             failureData: nil, allowsLegacyEnvelope: !isUser)[0]
+        }
+        guard variantFailureData != nil else { return ChatStoredVariant(content: text, failure: nil) }
         let values = storedVariants
         let index = min(max(0, currentVariantIndex ?? 0), values.count - 1)
         return ChatStoredVariant(content: text, failure: values[index].failure)
@@ -160,13 +186,11 @@ enum ChatHistoryPersistence {
         context: ModelContext,
         saveContext: (ModelContext) throws -> Void = { try $0.save() }
     ) throws {
-        let children = try context.fetch(FetchDescriptor<ChatHistory>()).filter {
-            history.historyID != nil && $0.parentHistoryID == history.historyID
-        }
+        let children = try survivingChildren(of: [history], context: context)
         let childStates = children.map { ($0, $0.parentHistoryID, $0.branchedAt, $0.branchPointMessageID) }
         let originalMessages = history.messages
         do {
-            delete(history, context: context)
+            delete([history], detaching: children, context: context)
             try saveContext(context)
         } catch {
             context.rollback()
@@ -196,7 +220,7 @@ enum ChatHistoryPersistence {
         }
 
         let copiedMessages = orderedMessages[...selectedIndex].enumerated().map { index, message in
-            ChatMessageEntity(
+            let copy = ChatMessageEntity(
                 text: message.text,
                 isUser: message.isUser,
                 index: index,
@@ -207,6 +231,11 @@ enum ChatHistoryPersistence {
                 messageFormatVersion: message.messageFormatVersion,
                 variantFailureData: message.variantFailureData
             )
+            if let index = message.attachmentIndex {
+                copy.attachmentIndex = index
+                copy.media = message.media.map { ChatMediaBlob(messageID: copy.id, fileID: $0.fileID, bytes: $0.bytes) }
+            }
+            return copy
         }
 
         let date = Date.now
@@ -220,6 +249,9 @@ enum ChatHistoryPersistence {
             personaID: parent.personaID,
             hasPersonaOverride: parent.hasPersonaOverride
         )
+        branch.storyTitle = parent.storyTitle.map { "Branch · " + $0 }
+        branch.storyCover = parent.storyCover
+        branch.scenarioPrompt = parent.scenarioPrompt
         context.insert(branch)
         return branch
     }
@@ -242,31 +274,43 @@ enum ChatHistoryPersistence {
     }
 
     @MainActor
-    static func delete(_ history: ChatHistory, context: ModelContext) {
-        if let deletedHistoryID = history.historyID,
-           let allHistories = try? context.fetch(FetchDescriptor<ChatHistory>()) {
-            for child in allHistories where child.parentHistoryID == deletedHistoryID {
-                child.parentHistoryID = nil
-                child.branchedAt = nil
-                child.branchPointMessageID = nil
-            }
-        }
+    static func delete(_ histories: [ChatHistory], context: ModelContext) throws {
+        let children = try survivingChildren(of: histories, context: context)
+        delete(histories, detaching: children, context: context)
+    }
 
-        let messages = history.messages
-        context.delete(history)
-        for message in messages {
-            context.delete(message)
+    @MainActor
+    private static func survivingChildren(of histories: [ChatHistory], context: ModelContext) throws -> [ChatHistory] {
+        let parentIDs = Set(histories.compactMap(\.historyID))
+        guard !parentIDs.isEmpty else { return [] }
+        let removed = Set(histories.map(\.persistentModelID))
+        let descriptor = FetchDescriptor<ChatHistory>(predicate: #Predicate { $0.parentHistoryID != nil })
+        return try context.fetch(descriptor).filter { child in
+            guard let parentID = child.parentHistoryID else { return false }
+            return parentIDs.contains(parentID) && !removed.contains(child.persistentModelID)
+        }
+    }
+
+    @MainActor
+    private static func delete(_ histories: [ChatHistory], detaching children: [ChatHistory], context: ModelContext) {
+        for child in children {
+            child.parentHistoryID = nil
+            child.branchedAt = nil
+            child.branchPointMessageID = nil
+        }
+        for history in histories {
+            let messages = history.messages
+            context.delete(history)
+            for message in messages {
+                context.delete(message)
+            }
         }
     }
 
     @MainActor
     static func deleteHistories(for botID: UUID, context: ModelContext) throws {
-        let descriptor = FetchDescriptor<ChatHistory>(
-            predicate: #Predicate { $0.botID == botID }
-        )
-        for history in try context.fetch(descriptor) {
-            delete(history, context: context)
-        }
+        let descriptor = FetchDescriptor<ChatHistory>(predicate: #Predicate { $0.botID == botID })
+        try delete(context.fetch(descriptor), context: context)
     }
 
     @MainActor

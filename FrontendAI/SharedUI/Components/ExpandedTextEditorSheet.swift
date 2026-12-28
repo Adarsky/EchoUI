@@ -4,12 +4,13 @@ struct ExpandedTextEditorSheet: View {
     @Binding var text: String
     let title: String
     let placeholder: String
+    var allowsChatFormatting = false
 
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            ScrollingTextEditor(text: $text, title: title)
+            ScrollingTextEditor(text: $text, title: title, allowsChatFormatting: allowsChatFormatting)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .topLeading) {
                     if text.isEmpty {

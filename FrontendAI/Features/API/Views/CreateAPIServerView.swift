@@ -10,6 +10,7 @@ struct CreateAPIServerView: View {
         case loadModels
     }
 
+    @EnvironmentObject private var apiManager: APIManager
     @Environment(\.dismiss) var dismiss
     @Environment(\.modelContext) var modelContext
 
@@ -19,18 +20,26 @@ struct CreateAPIServerView: View {
     @State private var availableModels: [String] = []
     @State private var openRouterModels: [OpenRouterModel] = []
     @State private var loadedOpenRouterModelsBaseURL: String? = nil
-    @State private var openRouterModelLoadMessage: String = ""
+    @State private var modelLoadMessage: String = ""
     @State private var selectedType: APIType = .openai
     @State private var selectedThinkingEffort: APIThinkingEffort = .defaultValue
+    @State private var effortFeedback = ThinkingEffortFeedback()
+    @State private var trustedModelRequest: APIModelCatalogRequest?
+    @State private var loadedKey: ModelCapabilitiesStore.Key?
+    @State private var loadedProperties = ModelCapabilities()
     @State private var apiKey: String = ""
-    @State private var isLoadingModels: Bool = false
-    @State private var isSavingServer: Bool = false
+    @State private var previousRequest: APIModelCatalogRequest?
+    @State private var modelLoadTask: Task<Void, Never>?
+    @State private var saveTask: Task<Void, Never>?
+    @State private var hasUnmatchedCredential = false
+    @State private var credentialReadFailed = false
     @State private var allowInsecureTLS: Bool = false
     @State private var customCACertificateData: Data? = nil
     @State private var customCACertificateName: String = ""
     @State private var isImportingTLSCertificate: Bool = false
     @State private var showTLSImportError: Bool = false
     @State private var tlsImportErrorMessage: String = ""
+    @State private var confirmCertificateRemoval = false
     @State private var showTLSConfigurationAlert: Bool = false
     @State private var showHTTPAPIKeyWarning: Bool = false
     @State private var pendingHTTPAPIKeyWarningAction: HTTPAPIKeyWarningAction? = nil
@@ -44,6 +53,21 @@ struct CreateAPIServerView: View {
     private let maxServerNameLength = APIServer.maximumNameLength
 
     var editingServer: APIServer? = nil
+
+    private var isLoadingModels: Bool { modelLoadTask != nil }
+    private var isSavingServer: Bool { saveTask != nil }
+
+    private var modelRequest: APIModelCatalogRequest {
+        APIModelCatalogRequest(
+            type: selectedType,
+            baseURL: selectedType.normalizedBaseURL(baseURL),
+            apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            tlsPolicy: TLSPolicy(
+                allowInsecureTLS: effectiveAllowInsecureTLS,
+                customCACertificateData: effectiveCustomCACertificateData
+            )
+        )
+    }
 
     private var isOpenRouter: Bool { selectedType == .openrouter }
 
@@ -79,28 +103,63 @@ struct CreateAPIServerView: View {
 
     private var formContent: some View {
         Form {
+            Section {
+                ServerProviderPicker(selection: providerSelection, baseURL: modelRequest.baseURL)
+            }
             serverDetailsSection
+                .listRowInsets(.vertical, 8)
             modelSelectionSection
-            thinkingEffortSection
+                .listRowInsets(.vertical, 8)
             if shouldShowTLSSection {
                 tlsSection
+                    .listRowInsets(.vertical, 8)
             }
         }
+        .environment(\.defaultMinListRowHeight, 64)
+        .tint(.blue)
+        .listSectionSpacing(.compact)
+        .scrollDismissesKeyboard(.interactively)
+        .disabled(isSavingServer)
+        .interactiveDismissDisabled(isSavingServer)
         .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbarContent }
         .onAppear {
+            guard previousRequest == nil else { return }
             loadExistingServerData()
+            previousRequest = modelRequest
             loadCachedModelsForCurrentConfiguration()
+            // A draft URL or key needs an explicit model load or selection.
+            if editingServer != nil, !credentialReadFailed, !hasUnmatchedCredential {
+                trustedModelRequest = modelRequest
+                if !isOpenRouter, selectedModel.isEmpty, availableModels.isEmpty, modelRequest.canAutomaticallyRefresh {
+                    startModelLoad(selectFirstIfEmpty: false)
+                }
+            }
         }
-        .onChange(of: selectedType, handleSelectedTypeChange)
-        .onChange(of: baseURL, handleBaseURLChange)
+        .onDisappear {
+            if !showOpenRouterModelSearch { cancelRequests() }
+        }
+        .onChange(of: modelRequest) { _, request in
+            handleRequestChange(request)
+        }
+        .task(id: discoveryKey) {
+            await loadSelectedCapabilities()
+        }
         .fileImporter(
             isPresented: $isImportingTLSCertificate,
             allowedContentTypes: [.data],
             allowsMultipleSelection: false,
             onCompletion: handleTLSCertificateImport
         )
+        .confirmationDialog("Remove this trusted certificate?", isPresented: $confirmCertificateRemoval,
+                            titleVisibility: .visible) {
+            Button("Remove Certificate", role: .destructive) {
+                customCACertificateData = nil
+                customCACertificateName = ""
+                allowInsecureTLS = false
+            }
+        }
         .alert("TLS Certificate Import Failed", isPresented: $showTLSImportError) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -132,10 +191,11 @@ struct CreateAPIServerView: View {
                 models: openRouterModels,
                 isLoadingModels: isLoadingModels,
                 isModelLoadDisabled: baseURL.isEmpty || isLoadingModels,
-                modelLoadMessage: openRouterModelLoadMessage,
+                modelLoadMessage: modelLoadMessage,
                 onLoadModels: requestFetchModels,
                 onUseTypedModel: useTypedOpenRouterModelID,
                 onCancel: {
+                    cancelRequests()
                     showOpenRouterModelSearch = false
                 },
                 onSelectModel: selectOpenRouterModelFromSearch
@@ -150,14 +210,15 @@ struct CreateAPIServerView: View {
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
         ToolbarItem(placement: .confirmationAction) {
-            Button("Save") {
-                Task { await saveServer() }
+            Button("Save", role: .confirm) {
+                startSave()
             }
-            .disabled(!canSave || isSavingServer)
+            .disabled(!canSave || isSavingServer || (isOpenRouter && isLoadingModels))
         }
 
         ToolbarItem(placement: .cancellationAction) {
             Button("Cancel") {
+                cancelRequests()
                 dismiss()
             }
         }
@@ -173,82 +234,149 @@ struct CreateAPIServerView: View {
         }
     }
 
+    private var providerSelection: Binding<APIType> {
+        Binding(get: { selectedType }, set: { type in
+            guard type != selectedType else { return }
+            // Keep a custom endpoint intact. Switch the default host only on an explicit provider tap.
+            let old = modelRequest.baseURL
+            if old.isEmpty { apiKey = "" }
+            if old.isEmpty || old == "https://api.openai.com" || old == "https://openrouter.ai" {
+                baseURL = type == .openrouter ? "https://openrouter.ai" : "https://api.openai.com"
+            }
+            selectedType = type
+        })
+    }
+
     private var serverDetailsSection: some View {
-        Section(header: Text("Server Details"), footer: Text("Pure HTTP is no longer supported because it is insecure. Please use a secure connection instead, for example via Caddy.")) {
-            TextField("Name", text: $name)
-                .autocorrectionDisabled()
-                .onChange(of: name) { _, newValue in
-                    name = String(newValue.prefix(maxServerNameLength))
-                }
-
-            TextField("Base URL", text: $baseURL)
-                .autocapitalization(.none)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-                .onSubmit {
-                    if !isOpenRouter {
-                        requestFetchModels()
-                    }
-                }
-
-            if isOpenRouter {
-                Button("Use Official OpenRouter URL") {
+        Section {
+            ServerField(title: "Server name", icon: "server.rack") {
+                TextField("Name", text: $name)
+                    .autocorrectionDisabled()
+                    .onChange(of: name) { _, value in name = String(value.prefix(maxServerNameLength)) }
+            }
+            ServerField(title: "Base URL", icon: "link") {
+                TextField(isOpenRouter ? "https://openrouter.ai" : "https://api.openai.com", text: $baseURL)
+                    .accessibilityLabel("Base URL")
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .onSubmit { if !isOpenRouter { requestFetchModels() } }
+            }
+            if isOpenRouter && !usesOfficialOpenRouterEndpoint {
+                Button("Use Official OpenRouter URL", systemImage: "arrow.uturn.backward") {
                     baseURL = "https://openrouter.ai"
                 }
+                .font(.subheadline)
             }
-
-            Picker("Type", selection: $selectedType) {
-                ForEach(APIType.allCases, id: \.self) { type in
-                    Text(type.displayName).tag(type)
-                }
+            ServerField(title: "API key", icon: "key") {
+                SecureField("Optional", text: $apiKey)
+                    .accessibilityLabel("API Key (optional)")
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.oneTimeCode)
+                    .privacySensitive()
             }
-
-            SecureField("API Key (optional)", text: $apiKey)
-                .autocapitalization(.none)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .textContentType(.oneTimeCode)
-                .privacySensitive()
+        } header: {
+            Text("Connection")
+        } footer: {
+            if hasUnmatchedCredential && apiKey.isEmpty {
+                Text("The saved key is not linked to this server. Enter a key to replace it.")
+                    .foregroundStyle(.orange)
+            } else if selectedType.usesInsecureHTTPTransport(baseURL: baseURL) {
+                Label("HTTP leaves messages and files unencrypted. API keys are withheld.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
         }
     }
 
     private var modelSelectionSection: some View {
-        Section(header: Text("Model Selection"), footer: modelSelectionFooterContent) {
+        Section {
             if isOpenRouter {
                 openRouterModelSelectionContent
-            } else if availableModels.isEmpty {
-                ModelLoadButton(
-                    title: "Load Models",
-                    isLoading: isLoadingModels,
-                    action: requestFetchModels
-                )
-                .disabled(baseURL.isEmpty || isLoadingModels)
+            } else if availableModels.isEmpty && selectedModel.isEmpty {
+                ModelLoadButton(title: "Load Models", isLoading: isLoadingModels, action: requestFetchModels)
+                    .disabled(modelRequest.baseURL.isEmpty || isLoadingModels)
             } else {
                 openAIModelPickerContent
             }
+            thinkingEffortRow
+        } header: {
+            Text("Model")
+        } footer: {
+            modelLoadMessageView
         }
     }
 
-    private var thinkingEffortSection: some View {
-        Section(header: Text("Thinking Effort"), footer: Text(thinkingEffortFooterText)) {
-            Picker("Effort", selection: $selectedThinkingEffort) {
-                ForEach(APIThinkingEffort.allCases) { effort in
-                    Text(effort.pickerDisplayName).tag(effort)
-                }
-            }
-            .pickerStyle(.menu)
+    private var selectedModelKey: ModelCapabilitiesStore.Key? {
+        guard !selectedModel.isEmpty else { return nil }
+        return .init(type: selectedType, baseURL: baseURL, modelID: selectedModel)
+    }
+
+    private var discoveryKey: ModelCapabilitiesStore.Key? {
+        trustedModelRequest == modelRequest ? selectedModelKey : nil
+    }
+
+    private var modelCapabilities: ModelCapabilities? {
+        guard !selectedModel.isEmpty else { return nil }
+        if isOpenRouter {
+            if usesOfficialOpenRouterCatalog && loadedOpenRouterModelsBaseURL == nil { return nil }
+            return selectedOpenRouterModel?.capabilities(official: usesOfficialOpenRouterCatalog)
+                ?? (usesOfficialOpenRouterCatalog ? nil : ModelCapabilities())
+        }
+        guard let loadedKey, loadedKey == selectedModelKey else { return nil }
+        return loadedProperties
+    }
+
+    private var validatedEffort: APIThinkingEffort {
+        if let modelCapabilities { return modelCapabilities.resolved(selectedThinkingEffort) }
+        return selectedModel == editingServer?.selectedModel ? selectedThinkingEffort : .automatic
+    }
+
+    private var effortSelection: Binding<APIThinkingEffort> {
+        Binding(
+            get: { validatedEffort },
+            set: { selectedThinkingEffort = $0 }
+        ).withEffortFeedback($effortFeedback)
+    }
+
+    private func loadSelectedCapabilities() async {
+        guard let key = discoveryKey, let request = trustedModelRequest else { return }
+        if isOpenRouter {
+            // The search result already carries its own levels. Only upgrade
+            // older saved servers that have no detailed catalog yet.
+            guard usesOfficialOpenRouterCatalog, editingServer != nil,
+                  loadedOpenRouterModelsBaseURL == nil, !isLoadingModels else { return }
+            _ = await apiManager.modelCapabilities.load(key) { request }
+            guard !Task.isCancelled, discoveryKey == key else { return }
+            loadCachedModelsForCurrentConfiguration()
+        } else {
+            let properties = await apiManager.modelCapabilities.load(key) { request }
+            guard !Task.isCancelled, discoveryKey == key else { return }
+            loadedProperties = properties ?? ModelCapabilities()
+            loadedKey = key
         }
     }
 
     @ViewBuilder
-    private var modelSelectionFooterContent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(modelSelectionFooterText)
-
-            if isOpenRouter {
-                openRouterLoadMessageView
+    private var thinkingEffortRow: some View {
+        if !isOpenRouter, let discoveryKey, loadedKey != discoveryKey {
+            LabeledContent("Thinking Effort") { ProgressView() }
+        } else if let capabilities = modelCapabilities, capabilities.efforts.count > 1 {
+            Picker(selection: effortSelection) {
+                ForEach(capabilities.efforts) { effort in
+                    Text(effort.displayName).tag(effort)
+                }
+            } label: {
+                Label {
+                    Text("Thinking Effort")
+                } icon: {
+                    Image(systemName: "brain").foregroundStyle(.secondary)
+                }
             }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("api.thinking-effort")
+            .accessibilityHint("Default lets the model decide how much to reason.")
+            .thinkingEffortFeedback(effortFeedback)
         }
     }
 
@@ -258,97 +386,139 @@ struct CreateAPIServerView: View {
             Button {
                 openOpenRouterModelSearch()
             } label: {
-                Label(selectedModel.isEmpty ? "Search OpenRouter models" : selectedModel, systemImage: "magnifyingglass")
+                ServerModelLabel(selection: selectedModel)
             }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("api.model")
         } else {
             TextField("Model ID (e.g. z-ai/glm-5v-turbo)", text: $selectedModel)
                 .autocapitalization(.none)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-        }
-        
-        if !usesOfficialOpenRouterCatalog {
+            ModelLoadButton(
+                title: openRouterModels.isEmpty ? "Load Models" : "Reload Models",
+                isLoading: isLoadingModels,
+                action: requestFetchModels
+            )
+            .disabled(modelRequest.baseURL.isEmpty || isLoadingModels)
             openRouterSearchResultContent
         }
     }
 
     @ViewBuilder
-    private var openRouterLoadMessageView: some View {
-        if !openRouterModelLoadMessage.isEmpty {
-            Text(openRouterModelLoadMessage)
+    private var modelLoadMessageView: some View {
+        if !modelLoadMessage.isEmpty {
+            Text(modelLoadMessage)
                 .font(.footnote)
-                .foregroundColor(openRouterModels.isEmpty ? .red : .secondary)
+                .foregroundStyle(!isOpenRouter || openRouterModels.isEmpty ? Color.red : Color.secondary)
         }
     }
 
     @ViewBuilder
     private var openRouterSearchResultContent: some View {
-        if !openRouterSearchResults.isEmpty {
-            ForEach(openRouterSearchResults) { model in
-                OpenRouterModelSuggestionRow(model: model) {
-                    selectedModel = model.id
+        let results = openRouterSearchResults
+        if !results.isEmpty {
+            ForEach(results) { model in
+                let select = { selectedModel = model.id }
+                Button(action: select) {
+                    OpenRouterModelSuggestionRow(model: model, onSelect: select)
                 }
+                .buttonStyle(.plain)
             }
         } else if hasOpenRouterModelQuery && !openRouterModels.isEmpty {
             Text("No matching OpenRouter models.")
                 .font(.footnote)
-                .foregroundColor(.secondary)
+                .foregroundStyle(.secondary)
         } else if hasOpenRouterModelQuery && openRouterModels.isEmpty {
             Text("Load OpenRouter models to search and verify this ID.")
                 .font(.footnote)
-                .foregroundColor(.secondary)
+                .foregroundStyle(.secondary)
         }
     }
 
-    @ViewBuilder
     private var openAIModelPickerContent: some View {
-        Picker("Select Model", selection: $selectedModel) {
-            ForEach(availableModels, id: \.self) { model in
-                Text(model).tag(model)
+        HStack(spacing: 10) {
+            Menu {
+                Picker("Select Model", selection: Binding(
+                    get: { selectedModel },
+                    set: { model in
+                        selectedModel = model
+                        trustedModelRequest = modelRequest
+                    }
+                )) {
+                    if selectedModel.isEmpty {
+                        Text("Choose a model").tag("")
+                    } else if !availableModels.contains(selectedModel) {
+                        Text(selectedModel).tag(selectedModel)
+                    }
+                    ForEach(availableModels, id: \.self) { model in
+                        Text(model).tag(model)
+                    }
+                }
+            } label: {
+                ServerModelLabel(selection: selectedModel)
             }
-        }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("api.model")
 
-        Button("Reload Models") {
-            requestFetchModels()
+            Divider().frame(height: 22)
+            Button(action: requestFetchModels) {
+                Group {
+                    if isLoadingModels { ProgressView() }
+                    else { Image(systemName: "arrow.clockwise").fontWeight(.medium) }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Reload Models")
+            .disabled(modelRequest.baseURL.isEmpty || isLoadingModels)
         }
-        .disabled(isLoadingModels)
     }
 
     private var tlsSection: some View {
-        Section(header: Text("TLS"), footer: Text(tlsFooterText)) {
-            Toggle("Use custom CA for self-signed TLS", isOn: $allowInsecureTLS)
-
-            if allowInsecureTLS {
-                Button(customCACertificateData == nil ? "Import CA Certificate (.crt/.pem/.cer)" : "Replace CA Certificate") {
-                    isImportingTLSCertificate = true
+        Section {
+            Toggle(isOn: $allowInsecureTLS) {
+                Label {
+                    Text("Custom CA certificate")
+                } icon: {
+                    Image(systemName: "lock.shield").foregroundStyle(.secondary)
                 }
-
+            }
+            .accessibilityIdentifier("api.custom-ca")
+            if allowInsecureTLS {
                 if customCACertificateData != nil {
-                    Button("Remove Trusted Certificate", role: .destructive) {
-                        customCACertificateData = nil
-                        customCACertificateName = ""
+                    HStack(spacing: 12) {
+                        Image(systemName: "checkmark.seal.fill").foregroundStyle(.green).frame(width: 24)
+                        Text(customCACertificateName.isEmpty ? "Imported certificate" : customCACertificateName)
+                            .font(.subheadline).lineLimit(2).truncationMode(.middle)
+                        Spacer(minLength: 0)
+                        Menu("Certificate Options", systemImage: "ellipsis.circle") {
+                            Button("Replace Certificate", systemImage: "arrow.triangle.2.circlepath") {
+                                isImportingTLSCertificate = true
+                            }
+                            Button("Remove Certificate", systemImage: "trash", role: .destructive) {
+                                confirmCertificateRemoval = true
+                            }
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .frame(minWidth: 44, minHeight: 44)
+                    }
+                } else {
+                    Button("Import CA Certificate", systemImage: "square.and.arrow.down") {
+                        isImportingTLSCertificate = true
                     }
                 }
             }
-        }
-    }
-
-    private var tlsFooterText: String {
-        let guidance = "Enable this only when you can import the exact CA certificate for your endpoint. The app never trusts unknown certificates."
-        if allowInsecureTLS && !customCACertificateName.isEmpty {
-            return "Trusted certificate: \(customCACertificateName)\n\n\(guidance)"
-        }
-        return guidance
-    }
-
-    private var modelSelectionFooterText: String {
-        if isOpenRouter {
-            if OpenRouterModelCatalogService.requiresOfficialCatalogValidation(baseURL: baseURL) {
-                return "Tap the model field to search the official OpenRouter catalog. Models are verified before saving."
+        } header: {
+            Text("TLS")
+        } footer: {
+            if allowInsecureTLS {
+                Text("Only import the CA for this server. Supported formats include .crt, .pem and .cer.")
             }
-            return "Enter the exact model ID for this custom OpenRouter-compatible endpoint."
         }
-        return "Load the model list from this OpenAI-compatible endpoint."
+        .tint(.green)
     }
 
     private var openRouterSearchResults: [OpenRouterModel] {
@@ -361,38 +531,12 @@ struct CreateAPIServerView: View {
         return openRouterModels.first { $0.id.caseInsensitiveCompare(normalizedModel) == .orderedSame }
     }
 
-    private var thinkingEffortFooterText: String {
-        if selectedThinkingEffort == .on {
-            switch selectedType {
-            case .openai:
-                return "ON sends enable_thinking for small or older OpenAI-compatible models with a simple thinking toggle."
-            case .openrouter:
-                return "ON sends reasoning.enabled for small or older models with a simple thinking toggle."
-            }
-        }
-
-        if selectedThinkingEffort == .max {
-            return "Be careful, not all models support this parameter."
-        }
-
-        if isOpenRouter {
-            if let selectedOpenRouterModel {
-                if selectedOpenRouterModel.supportsReasoningEffort {
-                    return "This OpenRouter model advertises reasoning support. Effort is sent as reasoning.effort."
-                }
-                return "OpenRouter will apply or map reasoning.effort when the selected provider supports it."
-            }
-            return "OpenRouter accepts none, low, medium, high, xhigh and max effort values."
-        }
-
-        return "OpenAI-compatible chat requests send this value as reasoning_effort. Not all models support every effort level."
-    }
-
     private var hasOpenRouterModelQuery: Bool {
         !selectedModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var canSave: Bool {
+        !credentialReadFailed &&
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
         !selectedModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -410,35 +554,46 @@ struct CreateAPIServerView: View {
         selectedThinkingEffort = server.thinkingEffort
         if server.type == .openrouter {
             openRouterModels = server.availableModels.map { OpenRouterModel(id: $0) }
-            loadedOpenRouterModelsBaseURL = server.availableModels.isEmpty ? nil : APIType.openrouter.normalizedBaseURL(server.baseURL)
         }
-        apiKey = server.apiKey ?? ""
+        do {
+            try server.migrateAPIKeyToKeychain()
+            let credential = try server.storedCredential()
+            apiKey = credential?.key(for: server) ?? ""
+            hasUnmatchedCredential = credential != nil && apiKey.isEmpty
+        } catch {
+            credentialReadFailed = true
+            presentSaveError(error)
+        }
         allowInsecureTLS = server.allowInsecureTLS
         customCACertificateData = server.customCACertificateData
         customCACertificateName = server.customCACertificateName ?? ""
     }
 
-    private func handleSelectedTypeChange(_ oldValue: APIType, _ newValue: APIType) {
-        openRouterModelLoadMessage = ""
-
-        if newValue == .openrouter {
-            availableModels.removeAll()
-        } else {
-            openRouterModels.removeAll()
-            loadedOpenRouterModelsBaseURL = nil
-        }
-
-        resetTLSConfigurationIfHidden()
-        loadCachedModelsForCurrentConfiguration()
+    private func cancelRequests() {
+        modelLoadTask?.cancel()
+        modelLoadTask = nil
+        saveTask?.cancel()
+        saveTask = nil
     }
 
-    private func handleBaseURLChange(_ oldValue: String, _ newValue: String) {
-        if editingServer != nil && oldValue.isEmpty {
-            return
+    private func handleRequestChange(_ newRequest: APIModelCatalogRequest) {
+        guard let previousRequest, previousRequest != newRequest else { return }
+        cancelRequests()
+        trustedModelRequest = nil
+        modelLoadMessage = ""
+        let changedEndpoint = !previousRequest.hasSameEndpoint(as: newRequest)
+        if !previousRequest.baseURL.isEmpty,
+           changedEndpoint || (editingServer != nil && previousRequest.tlsPolicy != newRequest.tlsPolicy) {
+            if !apiKey.isEmpty && editingServer != nil { hasUnmatchedCredential = true }
+            apiKey = ""
         }
-        resetTLSConfigurationIfHidden()
-        resetLoadedModelsForBaseURLChange()
-        loadCachedModelsForCurrentConfiguration()
+        if changedEndpoint {
+            selectedModel = ""
+            resetTLSConfigurationIfHidden()
+            resetLoadedModelsForBaseURLChange()
+            loadCachedModelsForCurrentConfiguration()
+        }
+        self.previousRequest = modelRequest
     }
 
     private func resetTLSConfigurationIfHidden() {
@@ -450,9 +605,9 @@ struct CreateAPIServerView: View {
 
     private func openOpenRouterModelSearch() {
         loadCachedModelsForCurrentConfiguration()
-        openRouterModelSearchText = selectedModel
+        // Start at the newest releases instead of filtering to the old model.
+        openRouterModelSearchText = ""
         showOpenRouterModelSearch = true
-        requestFetchModels()
     }
 
     private func useTypedOpenRouterModelID() {
@@ -469,12 +624,25 @@ struct CreateAPIServerView: View {
         showOpenRouterModelSearch = false
     }
 
+    private func startSave(confirmedHTTPAPIKey: Bool = false) {
+        guard canSave, !isSavingServer, !(isOpenRouter && isLoadingModels), previousRequest == modelRequest else { return }
+        // A slow OpenAI catalog refresh should never block saving a valid selection.
+        modelLoadTask?.cancel()
+        modelLoadTask = nil
+        saveTask = Task {
+            defer { if !Task.isCancelled { saveTask = nil } }
+            guard !Task.isCancelled else { return }
+            await saveServer(confirmedHTTPAPIKey: confirmedHTTPAPIKey)
+        }
+    }
+
     @MainActor
     private func saveServer(confirmedHTTPAPIKey: Bool = false) async {
         let normalizedName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxServerNameLength))
-        let normalizedBaseURL = selectedType.normalizedBaseURL(baseURL)
+        let request = modelRequest
+        let normalizedBaseURL = request.baseURL
         let normalizedModel = selectedModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalizedAPIKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedAPIKey = request.apiKey
 
         if effectiveAllowInsecureTLS && effectiveCustomCACertificateData == nil {
             showTLSConfigurationAlert = true
@@ -488,14 +656,9 @@ struct CreateAPIServerView: View {
             return
         }
 
-        isSavingServer = true
-        defer { isSavingServer = false }
-
-        guard await validateOpenRouterModelIfNeeded(
-            baseURL: normalizedBaseURL,
-            modelID: normalizedModel,
-            apiKey: normalizedAPIKey
-        ) else {
+        guard await validateOpenRouterModelIfNeeded(request, modelID: normalizedModel),
+              !Task.isCancelled, request == modelRequest,
+              normalizedModel == selectedModel.trimmingCharacters(in: .whitespacesAndNewlines) else {
             return
         }
 
@@ -505,8 +668,7 @@ struct CreateAPIServerView: View {
 
         do {
             if let server = editingServer {
-                let previousAPIKey = try server.readAPIKeyFromKeychain()
-                try server.setAPIKeyInKeychain(requestedAPIKey)
+                let previousCredential = try server.storedCredential()
                 applyFormValues(
                     to: server,
                     name: normalizedName,
@@ -516,12 +678,17 @@ struct CreateAPIServerView: View {
                 )
 
                 do {
+                    // Bind the new key to the edited destination. An unmatched key
+                    // belongs to a different configuration restored under this UUID.
+                    if requestedAPIKey != nil || (!hasUnmatchedCredential && previousCredential?.key(for: server) != nil) {
+                        try server.setAPIKeyInKeychain(requestedAPIKey)
+                    }
                     try modelContext.save()
                 } catch {
                     let persistenceError = error
                     modelContext.rollback()
                     do {
-                        try server.setAPIKeyInKeychain(previousAPIKey)
+                        try server.restoreCredential(previousCredential)
                     } catch {
                         presentSaveError(
                             persistenceError,
@@ -541,7 +708,7 @@ struct CreateAPIServerView: View {
                     allowInsecureTLS: effectiveAllowInsecureTLS,
                     customCACertificateData: effectiveCustomCACertificateData,
                     customCACertificateName: effectiveCustomCACertificateName.isEmpty ? nil : effectiveCustomCACertificateName,
-                    thinkingEffort: selectedThinkingEffort
+                    thinkingEffort: validatedEffort
                 )
 
                 modelContext.insert(newServer)
@@ -595,7 +762,7 @@ struct CreateAPIServerView: View {
         server.customCACertificateName = effectiveCustomCACertificateName.isEmpty
             ? nil
             : effectiveCustomCACertificateName
-        server.thinkingEffort = selectedThinkingEffort
+        server.thinkingEffort = validatedEffort
     }
 
     private func presentSaveError(_ error: Error, recoveryMessage: String? = nil) {
@@ -613,7 +780,7 @@ struct CreateAPIServerView: View {
             return
         }
 
-        Task { await fetchModels() }
+        startModelLoad()
     }
 
     private func continuePendingHTTPAPIKeyAction() {
@@ -622,121 +789,68 @@ struct CreateAPIServerView: View {
 
         switch action {
         case .save:
-            Task { await saveServer(confirmedHTTPAPIKey: true) }
+            startSave(confirmedHTTPAPIKey: true)
         case .loadModels:
-            Task { await fetchModels() }
+            startModelLoad()
         case .none:
             break
         }
     }
 
-    private func fetchModels() async {
-        guard !isLoadingModels else { return }
-
-        isLoadingModels = true
-        defer { isLoadingModels = false }
-
-        if isOpenRouter {
+    private func startModelLoad(selectFirstIfEmpty: Bool = true) {
+        guard !isLoadingModels, !isSavingServer, previousRequest == modelRequest else { return }
+        let request = modelRequest
+        modelLoadMessage = ""
+        modelLoadTask = Task {
+            defer { if !Task.isCancelled { modelLoadTask = nil } }
+            guard !Task.isCancelled, request == modelRequest else { return }
             do {
-                let models = try await loadOpenRouterModels(
-                    baseURL: selectedType.normalizedBaseURL(baseURL),
-                    apiKey: apiKey
-                )
-                openRouterModelLoadMessage = "Loaded \(models.count) OpenRouter models."
-            } catch {
-                openRouterModelLoadMessage = error.localizedDescription
-            }
-            return
-        }
-
-        let modelURL = selectedType.endpoint(baseURL: baseURL, path: "models")
-
-        guard let url = URL(string: modelURL) else {
-            print("Invalid URL: \(modelURL)")
-            return
-        }
-
-        var request = URLRequest(url: url)
-
-        if let bearerToken = APIAuthorization.bearerHeaderValue(apiKey: apiKey, for: url) {
-            request.addValue(bearerToken, forHTTPHeaderField: "Authorization")
-        }
-
-        do {
-            let tlsPolicy = TLSPolicy(
-                allowInsecureTLS: effectiveAllowInsecureTLS,
-                customCACertificateData: effectiveCustomCACertificateData
-            )
-            let session = TLSSessionFactory.makeSession(policy: tlsPolicy)
-            defer { session.invalidateAndCancel() }
-            let (data, response) = try await APIResponseReader.data(
-                for: request, session: session, maximumByteCount: 16 * 1_024 * 1_024
-            )
-            guard let response = response as? HTTPURLResponse,
-                  (200..<300).contains(response.statusCode) else {
-                throw APIStreamError.providerFailure(statusCode: (response as? HTTPURLResponse)?.statusCode)
-            }
-
-            if let result = try? JSONDecoder().decode(OpenAIModelList.self, from: data) {
-                availableModels = result.data.map { $0.id }
-                APIModelCatalogCache.storeOpenAIModels(
-                    availableModels,
-                    for: selectedType,
-                    baseURL: selectedType.normalizedBaseURL(baseURL)
-                )
-
-                if selectedModel.isEmpty || !availableModels.contains(selectedModel) {
-                    selectedModel = availableModels.first ?? ""
+                if request.type == .openrouter {
+                    try await loadOpenRouterModels(request)
+                } else {
+                    let metadata = try await request.fetchModels()
+                    let models = metadata.map(\.id)
+                    guard !Task.isCancelled, request == modelRequest else { return }
+                    APIModelCatalogCache.storeOpenAIModels(models, for: request.type, baseURL: request.baseURL, metadata: metadata)
+                    trustedModelRequest = request
+                    availableModels = models
+                    if selectFirstIfEmpty && selectedModel.isEmpty {
+                        selectedModel = models.first ?? ""
+                    }
                 }
+            } catch {
+                guard !Task.isCancelled, request == modelRequest else { return }
+                modelLoadMessage = error.localizedDescription
             }
-        } catch {
-            print("Failed to fetch models: \(error.localizedDescription)")
         }
     }
 
-    @MainActor
-    private func loadOpenRouterModels(baseURL: String, apiKey: String) async throws -> [OpenRouterModel] {
+    private func loadOpenRouterModels(_ request: APIModelCatalogRequest) async throws {
         let models = try await OpenRouterModelCatalogService.fetchModels(
-            baseURL: baseURL,
-            apiKey: apiKey,
-            tlsPolicy: TLSPolicy(
-                allowInsecureTLS: effectiveAllowInsecureTLS,
-                customCACertificateData: effectiveCustomCACertificateData
-            )
+            baseURL: request.baseURL, apiKey: request.apiKey, tlsPolicy: request.tlsPolicy
         )
-
+        guard !Task.isCancelled, request == modelRequest else { throw CancellationError() }
+        APIModelCatalogCache.storeOpenRouterModels(models, for: request.baseURL)
         openRouterModels = models
+        trustedModelRequest = request
         availableModels = models.map(\.id)
-        loadedOpenRouterModelsBaseURL = APIType.openrouter.normalizedBaseURL(baseURL)
-        APIModelCatalogCache.storeOpenRouterModels(models, for: baseURL)
-        return models
+        loadedOpenRouterModelsBaseURL = request.baseURL
+        modelLoadMessage = "Loaded \(models.count) OpenRouter models."
     }
 
-    @MainActor
-    private func validateOpenRouterModelIfNeeded(
-        baseURL: String,
-        modelID: String,
-        apiKey: String
-    ) async -> Bool {
-        guard isOpenRouter else { return true }
-        guard OpenRouterModelCatalogService.requiresOfficialCatalogValidation(baseURL: baseURL) else {
+    private func validateOpenRouterModelIfNeeded(_ request: APIModelCatalogRequest, modelID: String) async -> Bool {
+        guard request.type == .openrouter,
+              OpenRouterModelCatalogService.requiresOfficialCatalogValidation(baseURL: request.baseURL) else {
             return true
         }
 
-        let normalizedBaseURL = APIType.openrouter.normalizedBaseURL(baseURL)
-
-        if openRouterModels.isEmpty || loadedOpenRouterModelsBaseURL != normalizedBaseURL {
-            loadCachedModelsForCurrentConfiguration()
-        }
-
-        if openRouterModels.isEmpty || loadedOpenRouterModelsBaseURL != normalizedBaseURL {
-            isLoadingModels = true
-            defer { isLoadingModels = false }
-
+        // A missing ID can be a new release absent from the saved snapshot.
+        if loadedOpenRouterModelsBaseURL != request.baseURL ||
+            !OpenRouterModelCatalogService.containsModel(id: modelID, in: openRouterModels) {
             do {
-                let models = try await loadOpenRouterModels(baseURL: normalizedBaseURL, apiKey: apiKey)
-                openRouterModelLoadMessage = "Loaded \(models.count) OpenRouter models."
+                try await loadOpenRouterModels(request)
             } catch {
+                guard !Task.isCancelled, request == modelRequest else { return false }
                 openRouterModelAlertMessage = error.localizedDescription
                 showOpenRouterModelAlert = true
                 return false
@@ -756,7 +870,7 @@ struct CreateAPIServerView: View {
         availableModels.removeAll()
         openRouterModels.removeAll()
         loadedOpenRouterModelsBaseURL = nil
-        openRouterModelLoadMessage = ""
+        modelLoadMessage = ""
     }
 
     private func loadCachedModelsForCurrentConfiguration() {
@@ -766,14 +880,16 @@ struct CreateAPIServerView: View {
         }
 
         if isOpenRouter {
-            guard let cachedModels = APIModelCatalogCache.cachedOpenRouterModels(for: normalizedBaseURL) else {
+            guard let cachedModels = APIModelCatalogCache.cachedOpenRouterModels(
+                for: normalizedBaseURL, requireReasoningMetadata: true
+            ) else {
                 return
             }
 
             openRouterModels = cachedModels
             availableModels = cachedModels.map(\.id)
             loadedOpenRouterModelsBaseURL = APIType.openrouter.normalizedBaseURL(normalizedBaseURL)
-            openRouterModelLoadMessage = "Loaded \(cachedModels.count) cached OpenRouter models."
+            modelLoadMessage = "Loaded \(cachedModels.count) cached OpenRouter models."
             return
         }
 
@@ -785,9 +901,6 @@ struct CreateAPIServerView: View {
         }
 
         availableModels = cachedModels
-        if selectedModel.isEmpty || !availableModels.contains(selectedModel) {
-            selectedModel = availableModels.first ?? ""
-        }
     }
 
     private func handleTLSCertificateImport(_ result: Result<[URL], Error>) {
@@ -827,13 +940,6 @@ private enum TLSCertificateImportError: LocalizedError {
     }
 }
 
-private struct OpenAIModelList: Codable {
-    struct Model: Codable {
-        let id: String
-    }
-    let data: [Model]
-}
-
 struct ModelLoadButton: View {
     let title: String
     let isLoading: Bool
@@ -842,7 +948,7 @@ struct ModelLoadButton: View {
     var body: some View {
         Button(action: action) {
             HStack {
-                Text(title)
+                Label(title, systemImage: "arrow.down.circle")
                 if isLoading {
                     Spacer()
                     ProgressView()
@@ -857,11 +963,13 @@ struct ModelLoadButton: View {
 #Preview("Add API Server") {
     CreateAPIServerView()
         .modelContainer(apiServerFormPreviewModelContainer)
+        .environmentObject(APIManager())
 }
 
 #Preview("Edit OpenRouter Server") {
     CreateAPIServerViewEditPreviewHost()
         .modelContainer(apiServerFormPreviewModelContainer)
+        .environmentObject(APIManager())
 }
 
 @MainActor

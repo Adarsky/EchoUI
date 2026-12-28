@@ -7,6 +7,8 @@ struct LocalDataRecoveryView: View {
     @State private var operationID: UUID?
     @State private var snapshot = StoreRecoverySnapshot(activeFiles: [], backupDirectories: [], pendingRestoreBackupName: nil)
     @State private var backupPendingRestore: StoreBackupSnapshot?
+    @State private var transfer: BackupTransfer?
+    @State private var submittedTransfer: (BackupTransfer, String?)?
     @State private var exportDocument: FrontendAIBackupDocument?
     @State private var didExportBackup = false
     @State private var recoveryMessage: StoreRecoveryMessage?
@@ -17,18 +19,20 @@ struct LocalDataRecoveryView: View {
     @State private var cleanupPlan: StoreBackupCleanupPlan?
     @State private var isShowingCleanupConfirmation = false
     @State private var operationLabel = "Preparing backup…"
+    @State private var operationProgress: Double?
+    @State private var encryptionProgress: BackupEncryptionProgress?
+    @State private var preventedAutoLock = false
 
     var body: some View {
         List {
             Section {
-                Button {
-                    exportFiles(
-                        snapshot.activeFiles,
-                        prefix: "FrontendAI-active",
-                        snapshotLiveStore: true
-                    )
-                } label: {
-                    Label("Export Active Store", systemImage: "square.and.arrow.up")
+                Button("Export Full Backup", systemImage: "archivebox") {
+                    transfer = .export(files: snapshot.activeFiles, prefix: "FrontendAI-full", live: true, full: true)
+                }
+                .disabled(snapshot.activeFiles.isEmpty)
+
+                Button("Export Active Store", systemImage: "square.and.arrow.up") {
+                    transfer = .export(files: snapshot.activeFiles, prefix: "FrontendAI-active", live: true, full: false)
                 }
                 .disabled(snapshot.activeFiles.isEmpty)
 
@@ -40,7 +44,7 @@ struct LocalDataRecoveryView: View {
             } header: {
                 Text("Portable Backup")
             } footer: {
-                Text("Backup files contain all local chats, including private conversations. Export and restore require device authentication.")
+                Text("Both exports include private chats and avatars. A full backup also saves drafts, themes, wallpapers and settings. API keys stay on this device. Export and restore require device authentication.")
             }
 
             Section {
@@ -108,7 +112,7 @@ struct LocalDataRecoveryView: View {
                                 isShowingRestoreConfirmation = true
                             },
                             export: {
-                                exportFiles(backup.files, prefix: backup.name)
+                                transfer = .export(files: backup.files, prefix: backup.name, live: false, full: backup.includesAppData)
                             },
                             delete: { deleteBackup(backup) }
                         )
@@ -122,23 +126,44 @@ struct LocalDataRecoveryView: View {
                 } label: {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
-            } footer: {
-                Text("File details show names, sizes, and dates. Exported backups include conversation contents; store them privately.")
             }
         }
         .disabled(operationID != nil)
+        .accessibilityHidden(encryptionProgress != nil)
         .overlay {
-            if operationID != nil {
+            if let encryptionProgress {
+                BackupEncryptionTerminal(progress: encryptionProgress, cancel: cancelSensitiveOperation)
+            } else if operationID != nil {
                 VStack(spacing: 16) {
-                    ProgressView(operationLabel)
+                    if let operationProgress {
+                        ProgressView(value: operationProgress) {
+                            Text(operationLabel)
+                        } currentValueLabel: {
+                            Text(operationProgress, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                        }
+                    } else {
+                        ProgressView(operationLabel)
+                    }
+                    Text("Keep the app open until this finishes.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     Button("Cancel", role: .cancel, action: cancelSensitiveOperation)
                 }
-                    .padding(20)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .padding(20)
+                .frame(maxWidth: 320)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .padding()
             }
         }
         .navigationTitle("Local Data Recovery")
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $transfer, onDismiss: startSubmittedTransfer) { request in
+            BackupPasswordSheet(transfer: request) { password in
+                submittedTransfer = (request, password)
+                transfer = nil
+            }
+        }
         .sheet(isPresented: $isShowingExporter, onDismiss: finishExport) {
             if let exportDocument {
                 BackupFileExporter(document: exportDocument) { exported in
@@ -162,7 +187,11 @@ struct LocalDataRecoveryView: View {
                 backupPendingRestore = nil
             }
         } message: {
-            Text("The app will restore this backup on the next launch. The current active store will be backed up first.")
+            if backupPendingRestore?.includesAppData == true {
+                Text("On the next launch, this backup will replace your database, drafts, themes, wallpapers and settings. The app will back up your current data first. API keys stay on this device.")
+            } else {
+                Text("The app will restore this backup on the next launch. The current active store will be backed up first.")
+            }
         }
         .alert("Restore Scheduled", isPresented: $isShowingRestartNotice) {
             Button("OK", role: .cancel) { }
@@ -183,10 +212,26 @@ struct LocalDataRecoveryView: View {
         }
     }
 
+    private func preventAutoLock() {
+        guard !UIApplication.shared.isIdleTimerDisabled else { return }
+        UIApplication.shared.isIdleTimerDisabled = true
+        preventedAutoLock = true
+    }
+
+    private func restoreAutoLock() {
+        guard preventedAutoLock else { return }
+        UIApplication.shared.isIdleTimerDisabled = false
+        preventedAutoLock = false
+    }
+
     private func cancelSensitiveOperation() {
+        restoreAutoLock()
         operationTask?.cancel()
         operationTask = nil
         operationID = nil
+        encryptionProgress = nil
+        transfer = nil
+        submittedTransfer = nil
         backupAccess.lock()
         // Keep the source file alive until the picker has finished dismissing.
         // Deleting it while Files is copying can interrupt the export.
@@ -226,12 +271,15 @@ struct LocalDataRecoveryView: View {
         guard operationID == nil, scenePhase != .background else { return }
         let id = UUID()
         operationLabel = progress
+        operationProgress = nil
         operationID = id
         operationTask = Task { @MainActor in
             defer {
                 if operationID == id {
                     operationID = nil
                     operationTask = nil
+                    encryptionProgress = nil
+                    restoreAutoLock()
                     if !isShowingExporter { backupAccess.lock() }
                 }
             }
@@ -245,23 +293,65 @@ struct LocalDataRecoveryView: View {
     }
 
     private func refresh() {
-        performOperation("Could Not Refresh") {
+        performOperation("Could Not Refresh", progress: "Checking local backups…") {
             let result = await StoreBackupWorker.shared.snapshot()
             try Task.checkCancellation()
             snapshot = result
         }
     }
 
+    // Let the password sheet finish dismissing before presenting authentication,
+    // Files, the restore confirmation, or a retry prompt.
+    private func startSubmittedTransfer() {
+        guard let (request, password) = submittedTransfer else { return }
+        submittedTransfer = nil
+        switch request {
+        case let .export(files, prefix, live, full):
+            exportFiles(files, prefix: prefix, snapshotLiveStore: live, includeAppData: full, password: password)
+        case let .unlock(url, _):
+            importBackup(at: url, password: password)
+        }
+    }
+
+    private func progressHandler() -> @Sendable (Double) -> Void {
+        let id = operationID
+        return { fraction in
+            Task { @MainActor in
+                guard operationID == id else { return }
+                operationProgress = fraction > 0 && fraction < 1 ? fraction : nil
+            }
+        }
+    }
+
     private func exportFiles(
         _ files: [StoreRecoveryFileSnapshot],
         prefix: String,
-        snapshotLiveStore: Bool = false
+        snapshotLiveStore: Bool,
+        includeAppData: Bool,
+        password: String?
     ) {
         performOperation("Export Failed") {
             guard try await backupAccess.authorizeBackupAccess() else { return }
-            let document = try await StoreBackupWorker.shared.export(
-                files: files, snapshotLiveStore: snapshotLiveStore, prefix: prefix
-            )
+            try Task.checkCancellation()
+            preventAutoLock()
+            let document: FrontendAIBackupDocument
+            if let password {
+                let terminal = BackupEncryptionProgress()
+                encryptionProgress = terminal
+                document = try await StoreBackupWorker.shared.export(
+                    files: files, snapshotLiveStore: snapshotLiveStore, prefix: prefix,
+                    includeAppData: includeAppData, password: password,
+                    encryptionEvent: { event in terminal.record(event) }
+                )
+                // Leave the completed report visible briefly, even for one-block backups.
+                try? await Task.sleep(for: .milliseconds(650))
+            } else {
+                let progress: @Sendable (Double) -> Void = progressHandler()
+                document = try await StoreBackupWorker.shared.export(
+                    files: files, snapshotLiveStore: snapshotLiveStore, prefix: prefix,
+                    includeAppData: includeAppData, progress: progress
+                )
+            }
             guard !Task.isCancelled, backupAccess.isUnlocked, scenePhase != .background else {
                 await StoreBackupWorker.shared.removeExport(document)
                 return
@@ -276,6 +366,8 @@ struct LocalDataRecoveryView: View {
     private func createLocalBackup() {
         performOperation("Could Not Create Backup", progress: "Saving local backup…") {
             guard try await backupAccess.authorizeBackupAccess() else { return }
+            try Task.checkCancellation()
+            preventAutoLock()
             _ = try await StoreBackupWorker.shared.createLocalBackup(files: snapshot.activeFiles)
             try Task.checkCancellation()
             snapshot = await StoreBackupWorker.shared.snapshot()
@@ -288,9 +380,29 @@ struct LocalDataRecoveryView: View {
     }
 
     private func importBackup(from result: Result<[URL], Error>) {
-        performOperation("Import Failed") {
-            guard let url = try result.get().first else { return }
-            let backup = try await StoreBackupWorker.shared.importFile(at: url)
+        switch result {
+        case .success(let urls):
+            if let url = urls.first { importBackup(at: url) }
+        case .failure(let error):
+            recoveryMessage = StoreRecoveryMessage(title: "Import Failed", message: error.localizedDescription)
+        }
+    }
+
+    private func importBackup(at url: URL, password: String? = nil) {
+        performOperation("Import Failed", progress: "Importing backup…") {
+            try Task.checkCancellation()
+            preventAutoLock()
+            let backup: StoreBackupSnapshot
+            let progress: @Sendable (Double) -> Void = progressHandler()
+            do {
+                backup = try await StoreBackupWorker.shared.importFile(
+                    at: url, password: password, progress: progress
+                )
+            } catch BackupArchiveError.passwordRequired, BackupArchiveError.authenticationFailed {
+                try Task.checkCancellation()
+                transfer = .unlock(url, retry: password != nil)
+                return
+            }
             try Task.checkCancellation()
             snapshot = await StoreBackupWorker.shared.snapshot()
             try Task.checkCancellation()
@@ -300,8 +412,10 @@ struct LocalDataRecoveryView: View {
     }
 
     private func scheduleRestore(_ backup: StoreBackupSnapshot) {
-        performOperation("Could Not Restore Backup") {
+        performOperation("Could Not Restore Backup", progress: "Verifying backup…") {
             guard try await backupAccess.authorizeBackupAccess() else { return }
+            try Task.checkCancellation()
+            preventAutoLock()
             try await StoreBackupWorker.shared.validate(backup)
             try Task.checkCancellation()
             guard backupAccess.isUnlocked, scenePhase != .background else { return }

@@ -3,8 +3,11 @@ import SwiftUI
 /// Foundation supplies CommonMark parsing, including nested containers and GFM tables.
 /// Only the presentation tree is built here; Markdown is never interpreted as HTML.
 enum ChatMarkdownParser {
-    static func parse(_ source: String, offset: Int = 0, identityOffset: Int = 0,
-                      initialSpoiler: ChatSpoilerScope = .init()) -> [ChatMarkdownBlock] {
+    static func parse(_ rawSource: String, offset: Int = 0, identityOffset: Int = 0,
+                      initialSpoiler: ChatSpoilerScope = .init(), isStreaming: Bool = false) -> [ChatMarkdownBlock] {
+        guard !rawSource.isEmpty else { return [] }
+        let math = ChatMarkdownMath(rawSource, isStreaming: isStreaming)
+        let source = isStreaming ? ChatMarkdownStreamingSource.completing(math.markdown) : math.markdown
         guard !source.isEmpty else { return [] }
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .full,
@@ -20,8 +23,8 @@ enum ChatMarkdownParser {
         lineEnds.append(bytes.count)
 
         guard let (attributed, standalone) = try? ChatSpoilerTag.markdown(source, bytes: bytes, lineEnds: lineEnds, options: options) else {
-            var fallback = AttributedString(source)
-            fallback[ChatSpoilerAttribute.self] = initialSpoiler.id ?? (source.contains("<spoiler>") ? offset : nil)
+            var fallback = AttributedString(rawSource)
+            fallback[ChatSpoilerAttribute.self] = initialSpoiler.id ?? (rawSource.contains("<spoiler>") ? offset : nil)
             return [ChatMarkdownBlock(id: identityOffset + 1, kind: .paragraph, text: fallback,
                                       parts: [.init(id: 0, text: fallback)])]
         }
@@ -79,7 +82,7 @@ enum ChatMarkdownParser {
             if let parent {
                 var fragment = AttributedString(attributed[run.range])
                 if let id = spoiler.id { fragment[ChatSpoilerAttribute.self] = id }
-                nodes[parent]?.text.append(fragment)
+                nodes[parent]?.text.append(math.restoring(fragment))
             }
         }
 
@@ -170,11 +173,32 @@ enum ChatMarkdownParser {
     private static func inlineParts(_ text: AttributedString) -> [ChatMarkdownInline] {
         var parts: [ChatMarkdownInline] = []
         var pending = AttributedString()
+        var afterDisplay = false
         for run in text.runs {
             var fragment = AttributedString(text[run.range])
             fragment.presentationIntent = nil
             fragment.markdownSourcePosition = nil
-            if let url = run.imageURL {
+            let lineBreak = run.inlinePresentationIntent?.intersection([.softBreak, .lineBreak]).isEmpty == false
+            if afterDisplay && lineBreak {
+                afterDisplay = false
+                continue
+            }
+            afterDisplay = false
+            if let expression = run[ChatMathAttribute.self], expression.isDisplay {
+                // Stack spacing already separates the rows on either side of display math.
+                if pending.characters.last == "\n" { pending.characters.removeLast() }
+                if !pending.characters.isEmpty {
+                    parts.append(.init(id: parts.count, text: pending))
+                    pending = AttributedString()
+                }
+                // Adjacent identical expressions can coalesce into one attributed run.
+                for character in fragment.characters.indices {
+                    let end = fragment.characters.index(after: character)
+                    parts.append(.init(id: parts.count, text: AttributedString(fragment[character..<end]),
+                                       spoilerID: run[ChatSpoilerAttribute.self], displayMath: expression))
+                }
+                afterDisplay = true
+            } else if let url = run.imageURL {
                 if !pending.characters.isEmpty {
                     parts.append(.init(id: parts.count, text: pending))
                     pending = AttributedString()

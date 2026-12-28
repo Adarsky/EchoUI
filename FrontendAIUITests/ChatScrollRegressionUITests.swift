@@ -20,17 +20,18 @@ final class ChatScrollRegressionUITests: XCTestCase {
         app.buttons["Send message"].tap()
 
         let thinking = scroll.buttons["chat.thinking"]
-        XCTAssertTrue(thinking.waitForExistence(timeout: 5))
-        XCTAssertTrue(thinking.isHittable)
+        // The first streamed text replaces the dots and briefly moves both
+        // accessibility frames. Existence alone can report the outgoing frame.
+        XCTAssertTrue(thinking.isHittable || thinking.wait(for: \.isHittable, toEqual: true, timeout: 5))
         // Allow for the short answer arriving while the accessibility tree is being queried.
         XCTAssertTrue((0...128).contains(composerTop - thinking.frame.maxY),
                       "The thinking row jumped away from the bottom of the conversation")
         let sent = scroll.staticTexts["Test message"]
-        XCTAssertTrue(sent.isHittable)
+        XCTAssertTrue(sent.isHittable || sent.wait(for: \.isHittable, toEqual: true, timeout: 2))
+        XCTAssertLessThan(sent.frame.maxY, composerTop)
         let reply = scroll.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", "The river is clear.")).firstMatch
-        XCTAssertTrue(reply.waitForExistence(timeout: 6))
-        XCTAssertTrue(reply.isHittable)
+        XCTAssertTrue(reply.wait(for: \.isHittable, toEqual: true, timeout: 6))
         XCTAssertTrue((0...100).contains(composerTop - reply.frame.maxY),
                       "The streaming reply must stay above the focused composer")
 
@@ -120,8 +121,10 @@ final class ChatScrollRegressionUITests: XCTestCase {
         input.tap()
         let composer = app.descendants(matching: .any).matching(identifier: "chat.composer").firstMatch
         let readingBottom = composer.frame.minY - 20
+        // On SE a raised keyboard leaves room for just two full paragraphs.
+        let readingTop = min(200, max(app.navigationBars.firstMatch.frame.maxY, readingBottom * 0.4))
         let visibleParagraph = app.staticTexts.allElementsBoundByIndex.reversed().first {
-            $0.label.hasPrefix("Paragraph ") && $0.frame.minY > 200 && $0.frame.maxY < readingBottom && $0.isHittable
+            $0.label.hasPrefix("Paragraph ") && $0.frame.minY > readingTop && $0.frame.maxY < readingBottom && $0.isHittable
         }
         guard let visibleParagraph else { return XCTFail("Expected a visible paragraph from the long reply") }
         let paragraph = app.staticTexts[visibleParagraph.label]
@@ -136,12 +139,14 @@ final class ChatScrollRegressionUITests: XCTestCase {
         XCTAssertEqual(paragraph.frame.minY, readingY, accuracy: 3)
         attach(app, "Reading position preserved during a new reply")
         scrollButton.tap()
+        attach(app, "Resumed following the active reply")
         XCTAssertTrue(app.buttons["chat.thinking"].isHittable)
         XCTAssertTrue(scrollButton.waitForNonExistence(timeout: 5))
         app.buttons["streaming.reply"].tap()
         let reply = streamingReply(in: scroll)
         XCTAssertTrue(reply.isHittable)
-        XCTAssertTrue((14...80).contains(composer.frame.minY - reply.frame.maxY))
+        let clearance = composer.frame.minY - reply.frame.maxY
+        XCTAssertTrue((14...80).contains(clearance), "Reply clearance after resuming follow: \(clearance)")
     }
 
     @MainActor
@@ -168,7 +173,16 @@ final class ChatScrollRegressionUITests: XCTestCase {
 
     @MainActor
     func testFollowingAGrowingReplyKeepsClearanceAboveTheComposer() {
-        let app = launch(["--chat-long-history"])
+        assertStreamingClearance(in: launch(["--chat-long-history"]))
+    }
+
+    @MainActor
+    func testFollowingAShortReplyReservesSpaceForItsActions() {
+        assertStreamingClearance(in: launch([]))
+    }
+
+    @MainActor
+    private func assertStreamingClearance(in app: XCUIApplication) {
         let scroll = app.scrollViews["chat.messages"]
         let composer = app.descendants(matching: .any).matching(identifier: "chat.composer").firstMatch
         let text = streamingReply(in: scroll)
@@ -178,16 +192,18 @@ final class ChatScrollRegressionUITests: XCTestCase {
         XCTAssertTrue(text.isHittable)
         let firstHeight = text.frame.height
         let gap = composer.frame.minY - text.frame.maxY
-        XCTAssertTrue((14...80).contains(gap))
+        XCTAssertTrue((44...80).contains(gap), "Expected space for response actions, measured \(gap) pt")
 
         append.tap()
         append.tap()
         XCTAssertGreaterThan(text.frame.height, firstHeight)
         XCTAssertEqual(composer.frame.minY - text.frame.maxY, gap, accuracy: 3)
         XCTAssertFalse(app.buttons["chat.scroll-to-bottom"].exists)
+        let lastLine = text.frame.maxY
         app.buttons["streaming.finish"].tap()
         guard let lastControl = scroll.buttons.matching(identifier: "Regenerate response").allElementsBoundByIndex.last
         else { return XCTFail("Missing completed reply actions") }
+        XCTAssertEqual(text.frame.maxY, lastLine, accuracy: 3, "Completing the reply must not push its text upward")
         XCTAssertTrue((0...32).contains(composer.frame.minY - lastControl.frame.maxY))
     }
 
@@ -250,6 +266,12 @@ final class ChatScrollRegressionUITests: XCTestCase {
         let shortReply = scroll.staticTexts["The concise answer."]
         let expandedReply = scroll.staticTexts["The expanded answer."]
         XCTAssertTrue(shortReply.waitForExistence(timeout: 5))
+        // The same swipe can leave the question hidden behind the small screen's toolbar.
+        let clearance = app.navigationBars.firstMatch.frame.maxY + 64 - prompt.frame.minY
+        if clearance > 0 {
+            let target = start.withOffset(CGVector(dx: 0, dy: clearance))
+            start.press(forDuration: 0.05, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
         XCTAssertTrue(prompt.isHittable)
         let readingY = prompt.frame.minY
 

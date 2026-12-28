@@ -28,6 +28,7 @@ struct ChatAppearanceSettingsView: View {
     @Query(sort: \BotModel.name) private var bots: [BotModel]
     @Query private var folders: [ChatFolder]
     @AppStorage(ChatAppearanceStorageKeys.appearanceRevision) private var revision = 0
+    @AppStorage(ChatAppearanceStorageKeys.snowEnabled) private var snowEnabled = ChatAppearanceDefaults.snowEnabled
 
     @State private var selectedScope: ChatAppearanceScopeKind
     @State private var appearance: ChatAppearanceSnapshot
@@ -59,6 +60,8 @@ struct ChatAppearanceSettingsView: View {
             PrivateChatVisibility.canAccess(botID: $0.id, folders: folders, isUnlocked: privateChatAccess?.isUnlocked == true)
         }
         let characters = assignedCharacters.mapValues { ids in visibleBots.filter { ids.contains($0.id) } }
+        let themes = PrivateChatVisibility.visibleThemes(from: presets, folders: folders,
+                                                         isUnlocked: privateChatAccess?.isUnlocked == true)
         ChatAppearanceForm(
             appearance: Binding(get: { appearance }, set: saveAppearance),
             botName: botName,
@@ -76,8 +79,9 @@ struct ChatAppearanceSettingsView: View {
             }
         } themeActions: {
             Section {
-                ChatThemeCarousel(presets: presets, selectedID: selectedID, charactersByPreset: characters,
-                                  onSelect: applyPreset, onCreate: { creatingTheme = true })
+                ChatThemeCarousel(presets: themes, selectedID: selectedID, charactersByPreset: characters,
+                                  onSelect: applyPreset, onCreate: { creatingTheme = true },
+                                  onDelete: { presets = ChatAppearancePresetStore.delete($0) })
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
 
@@ -88,12 +92,16 @@ struct ChatAppearanceSettingsView: View {
                     )
                 } label: {
                     LabeledContent {
-                        Text(presets.count, format: .number)
+                        Text(themes.count, format: .number)
                     } label: {
                         Label("Chat Themes", systemImage: "swatchpalette")
                     }
                 }
                 .accessibilityIdentifier("appearance.chatThemes")
+            }
+
+            Section("All Chats") {
+                Toggle("Falling Snow", systemImage: "snowflake", isOn: $snowEnabled)
             }
         }
         .navigationTitle("Chat Appearance")
@@ -117,6 +125,7 @@ struct ChatAppearanceSettingsView: View {
         }
         .onAppear {
             ChatAppearanceStore.migrateLegacyWallpaperIfNeeded()
+            ChatAppearancePresetStore.migrateCharacterThemesIfNeeded(for: bots)
             reload()
         }
         .onChange(of: selectedScope) { reload() }
@@ -184,6 +193,7 @@ struct ChatAppearanceForm<Header: View, ThemeActions: View>: View {
     var wallpaperOverride: UIImage?
     var showsChunkTime = false
     var onSetWallpaper: ((WallpaperEditorResult?) -> Void)?
+    var onDeleteTheme: (() -> Void)?
     @ViewBuilder var header: Header
     @ViewBuilder var themeActions: ThemeActions
 
@@ -285,6 +295,16 @@ struct ChatAppearanceForm<Header: View, ThemeActions: View>: View {
                 Toggle("Fade In Streaming Text", isOn: $appearance.messageTextFadeInEnabled)
                 if showsChunkTime {
                     ChatChunkTimeRow(appearance: appearance)
+                }
+            }
+            if let onDeleteTheme {
+                Section {
+                    Button(role: .destructive, action: onDeleteTheme) {
+                        Label("Delete Theme", systemImage: "trash")
+                            .foregroundStyle(.red)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .accessibilityIdentifier("themeEditor.delete")
                 }
             }
         }
@@ -493,17 +513,8 @@ struct WallpaperImageEditorView: View {
     let onRemove: (() -> Void)?
     let onApply: (WallpaperEditorResult) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-
     @State private var choosingPhoto = false
-    @State private var workingImage: UIImage
-    @State private var rotationQuarterTurns: Int = 0
-    @State private var isMirrored: Bool = false
-    @State private var zoomScale: CGFloat = 1
-    @State private var committedZoomScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var committedOffset: CGSize = .zero
-    @State private var canvasSize: CGSize = .zero
+    @State private var crop: ImageCrop
     @State private var blurEnabled: Bool
     @State private var blurRadius: Double
     @State private var tintOpacity: Double
@@ -516,7 +527,7 @@ struct WallpaperImageEditorView: View {
         onRemove: (() -> Void)?,
         onApply: @escaping (WallpaperEditorResult) -> Void
     ) {
-        _workingImage = State(initialValue: image.normalizedForWallpaperEditing())
+        _crop = State(initialValue: ImageCrop(image: image, target: .wallpaper))
         _blurEnabled = State(initialValue: initialBlurEnabled)
         _blurRadius = State(initialValue: initialBlurRadius)
         _tintOpacity = State(initialValue: ChatAppearanceDefaults.clampedWallpaperTintOpacity(initialTintOpacity))
@@ -525,21 +536,14 @@ struct WallpaperImageEditorView: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            let resolvedCanvasSize = editorCanvasSize(in: proxy.size)
-
-            VStack(spacing: 18) {
-                Spacer(minLength: 8)
-                editorCanvas(size: resolvedCanvasSize)
-                blurControls
-                transformControls
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ImageCropEditor(
+            crop: $crop,
+            blurRadius: blurEnabled ? CGFloat(ChatAppearanceDefaults.clampedWallpaperBlurRadius(blurRadius)) : 0,
+            tintOpacity: ChatAppearanceDefaults.clampedWallpaperTintOpacity(tintOpacity),
+            onReset: resetFilters
+        ) {
+            blurControls
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 20)
-        .background(editorBackground.ignoresSafeArea())
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("Wallpaper Options", systemImage: "ellipsis") {
@@ -556,7 +560,7 @@ struct WallpaperImageEditorView: View {
                 Button("Use Wallpaper", systemImage: "checkmark") {
                     onApply(
                         WallpaperEditorResult(
-                            image: renderWallpaper(),
+                            image: crop.renderedImage(),
                             blurEnabled: blurEnabled,
                             blurRadius: ChatAppearanceDefaults.clampedWallpaperBlurRadius(blurRadius),
                             tintOpacity: ChatAppearanceDefaults.clampedWallpaperTintOpacity(tintOpacity)
@@ -567,60 +571,8 @@ struct WallpaperImageEditorView: View {
             }
         }
         .modifier(WallpaperPhotoPicker(isPresented: $choosingPhoto) { image in
-            workingImage = image
-            resetFraming()
+            crop = ImageCrop(image: image, target: .wallpaper)
         })
-    }
-
-    private func editorCanvas(size: CGSize) -> some View {
-        let baseSize = baseDisplaySize(for: workingImage.size, canvasSize: size)
-
-        return VStack(spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(canvasBackground)
-
-                Image(uiImage: workingImage)
-                    .resizable()
-                    .frame(width: baseSize.width, height: baseSize.height)
-                    .scaleEffect(x: isMirrored ? -1 : 1, y: 1, anchor: .center)
-                    .rotationEffect(.degrees(Double(rotationQuarterTurns) * 90))
-                    .scaleEffect(zoomScale, anchor: .center)
-                    .offset(offset)
-                    .blur(radius: blurEnabled ? CGFloat(ChatAppearanceDefaults.clampedWallpaperBlurRadius(blurRadius)) : 0)
-
-                Color.black
-                    .opacity(ChatAppearanceDefaults.clampedWallpaperTintOpacity(tintOpacity))
-
-                cropGuidesOverlay(size: size)
-                    .frame(width: size.width, height: size.height)
-                    .allowsHitTesting(false)
-            }
-            .frame(width: size.width, height: size.height)
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .stroke(canvasBorder, lineWidth: 1)
-            )
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Wallpaper preview")
-            .accessibilityIdentifier("wallpaperEditor.canvas")
-            .contentShape(Rectangle())
-            .gesture(dragGesture(canvasSize: size))
-            .simultaneousGesture(magnificationGesture(canvasSize: size))
-            .onAppear {
-                canvasSize = size
-            }
-            .onChange(of: size) { _, newValue in
-                canvasSize = newValue
-                committedOffset = clampedOffset(committedOffset, canvasSize: newValue)
-                offset = committedOffset
-            }
-
-            Text("Drag to reposition and pinch to zoom")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
     }
 
     private var blurControls: some View {
@@ -656,215 +608,10 @@ struct WallpaperImageEditorView: View {
         .padding(.horizontal, 6)
     }
 
-    private var transformControls: some View {
-        HStack(spacing: 12) {
-            controlButton(title: "Rotate Left", icon: "rotate.left") {
-                rotate(clockwise: false)
-            }
-            controlButton(title: "Mirror", icon: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
-                mirror()
-            }
-            controlButton(title: "Reset", icon: "arrow.counterclockwise") {
-                resetTransform()
-            }
-        }
-    }
-
-    private func controlButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(.footnote.weight(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .frame(maxWidth: .infinity)
-                .background(controlBackground)
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func dragGesture(canvasSize: CGSize) -> some Gesture {
-        DragGesture()
-            .onChanged { value in
-                let proposed = CGSize(
-                    width: committedOffset.width + value.translation.width,
-                    height: committedOffset.height + value.translation.height
-                )
-                offset = clampedOffset(proposed, canvasSize: canvasSize)
-            }
-            .onEnded { _ in
-                committedOffset = clampedOffset(offset, canvasSize: canvasSize)
-                offset = committedOffset
-            }
-    }
-
-    private func magnificationGesture(canvasSize: CGSize) -> some Gesture {
-        MagnificationGesture()
-            .onChanged { value in
-                zoomScale = min(max(committedZoomScale * value, 1), 6)
-                offset = clampedOffset(offset, canvasSize: canvasSize)
-            }
-            .onEnded { _ in
-                committedZoomScale = zoomScale
-                committedOffset = clampedOffset(offset, canvasSize: canvasSize)
-                offset = committedOffset
-            }
-    }
-
-    private func cropGuidesOverlay(size: CGSize) -> some View {
-        ZStack {
-            Path { path in
-                let thirdX = size.width / 3
-                let thirdY = size.height / 3
-
-                path.move(to: CGPoint(x: thirdX, y: 0))
-                path.addLine(to: CGPoint(x: thirdX, y: size.height))
-                path.move(to: CGPoint(x: thirdX * 2, y: 0))
-                path.addLine(to: CGPoint(x: thirdX * 2, y: size.height))
-
-                path.move(to: CGPoint(x: 0, y: thirdY))
-                path.addLine(to: CGPoint(x: size.width, y: thirdY))
-                path.move(to: CGPoint(x: 0, y: thirdY * 2))
-                path.addLine(to: CGPoint(x: size.width, y: thirdY * 2))
-            }
-            .stroke(Color.white.opacity(0.25), lineWidth: 0.9)
-
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .stroke(Color.white.opacity(0.5), lineWidth: 1.2)
-        }
-    }
-
-    private var editorBackground: Color {
-        Color(.systemBackground)
-    }
-
-    private var canvasBackground: Color {
-        colorScheme == .light ? Color(.secondarySystemGroupedBackground) : Color.white.opacity(0.06)
-    }
-
-    private var canvasBorder: Color {
-        colorScheme == .light ? Color.primary.opacity(0.16) : Color.white.opacity(0.32)
-    }
-
-    private var controlBackground: Color {
-        colorScheme == .light ? Color(.secondarySystemFill) : Color.white.opacity(0.1)
-    }
-
-    private func editorCanvasSize(in availableSize: CGSize) -> CGSize {
-        let targetAspect: CGFloat = 9.0 / 16.0
-        var width = min(availableSize.width - 40, 360)
-        var height = width / targetAspect
-
-        let maxHeight = max(280, availableSize.height * 0.56)
-        if height > maxHeight {
-            height = maxHeight
-            width = height * targetAspect
-        }
-
-        return CGSize(width: max(220, width), height: max(300, height))
-    }
-
-    private func baseDisplaySize(for imageSize: CGSize, canvasSize: CGSize) -> CGSize {
-        guard imageSize.width > 0, imageSize.height > 0 else {
-            return canvasSize
-        }
-        let scale = max(canvasSize.width / imageSize.width, canvasSize.height / imageSize.height)
-        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
-    }
-
-    private func clampedOffset(_ proposed: CGSize, canvasSize: CGSize) -> CGSize {
-        let baseSize = baseDisplaySize(for: workingImage.size, canvasSize: canvasSize)
-        let orientedBase = orientedBaseSize(from: baseSize)
-        let displayedSize = CGSize(
-            width: orientedBase.width * zoomScale,
-            height: orientedBase.height * zoomScale
-        )
-        let maxX = max(0, (displayedSize.width - canvasSize.width) / 2)
-        let maxY = max(0, (displayedSize.height - canvasSize.height) / 2)
-        return CGSize(
-            width: min(max(proposed.width, -maxX), maxX),
-            height: min(max(proposed.height, -maxY), maxY)
-        )
-    }
-
-    private func renderWallpaper() -> UIImage {
-        let sourceCanvasSize = canvasSize == .zero ? CGSize(width: 360, height: 640) : canvasSize
-        let outputSize = CGSize(width: 1440, height: 2560)
-        let baseSize = baseDisplaySize(for: workingImage.size, canvasSize: sourceCanvasSize)
-
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: outputSize, format: format).image { context in
-            let cg = context.cgContext
-            let scale = outputSize.width / sourceCanvasSize.width
-
-            cg.translateBy(x: outputSize.width / 2, y: outputSize.height / 2)
-            cg.scaleBy(x: scale, y: scale)
-            cg.translateBy(x: offset.width, y: offset.height)
-            cg.scaleBy(x: zoomScale, y: zoomScale)
-            cg.rotate(by: CGFloat(rotationQuarterTurns) * (.pi / 2))
-            cg.scaleBy(x: isMirrored ? -1 : 1, y: 1)
-
-            let drawRect = CGRect(
-                x: -baseSize.width / 2,
-                y: -baseSize.height / 2,
-                width: baseSize.width,
-                height: baseSize.height
-            )
-            workingImage.draw(in: drawRect)
-        }
-    }
-
-    private func rotate(clockwise: Bool) {
-        let sourceOffset = committedOffset
-        rotationQuarterTurns = (rotationQuarterTurns + (clockwise ? 1 : 3)) % 4
-        let rotatedOffset = CGSize(
-            width: clockwise ? -sourceOffset.height : sourceOffset.height,
-            height: clockwise ? sourceOffset.width : -sourceOffset.width
-        )
-        committedOffset = clampedOffset(rotatedOffset, canvasSize: canvasSize)
-        offset = committedOffset
-    }
-
-    private func mirror() {
-        isMirrored.toggle()
-        let mirroredOffset = CGSize(width: -committedOffset.width, height: committedOffset.height)
-        committedOffset = clampedOffset(mirroredOffset, canvasSize: canvasSize)
-        offset = committedOffset
-    }
-
-    private func resetFraming() {
-        rotationQuarterTurns = 0
-        isMirrored = false
-        zoomScale = 1
-        committedZoomScale = 1
-        offset = .zero
-        committedOffset = .zero
-    }
-
-    private func resetTransform() {
-        resetFraming()
+    private func resetFilters() {
         blurEnabled = false
         blurRadius = ChatAppearanceDefaults.wallpaperBlurRadius
         tintOpacity = ChatAppearanceDefaults.wallpaperTintOpacity
-    }
-
-    private func orientedBaseSize(from baseSize: CGSize) -> CGSize {
-        if rotationQuarterTurns.isMultiple(of: 2) {
-            return baseSize
-        }
-        return CGSize(width: baseSize.height, height: baseSize.width)
-    }
-}
-
-extension UIImage {
-    func normalizedForWallpaperEditing() -> UIImage {
-        guard imageOrientation != .up else { return self }
-        let format = UIGraphicsImageRendererFormat.default()
-        format.scale = scale
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            self.draw(in: CGRect(origin: .zero, size: size))
-        }
     }
 }
 

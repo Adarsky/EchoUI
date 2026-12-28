@@ -2,7 +2,7 @@ import UIKit
 
 /// TextKit lays out concealed and revealed text with the same fonts and line breaks.
 final class ChatMarkdownParagraphView: UIView {
-    let textView = ChatMarkdownTextView(usingTextLayoutManager: true)
+    let textView = ChatMarkdownTextView(frame: .zero, textContainer: nil)
     var onReveal: (Int) -> Void = { _ in }
     var onOpenLink: (URL) -> Void = { _ in }
 
@@ -15,6 +15,17 @@ final class ChatMarkdownParagraphView: UIView {
     private var dustColor = UIColor.label
     private var motionEnabled = true
     private var layoutDirty = true
+    private var measuredSizes: [CGFloat: CGSize] = [:]
+
+    func textSize(width: CGFloat?) -> CGSize {
+        let key = width ?? .infinity
+        if let size = measuredSizes[key] { return size }
+        let constraint = key.isFinite && key > 0 ? key : max(1, ceil(textView.attributedText.size().width))
+        let size = textView.sizeThatFits(CGSize(width: constraint, height: .greatestFiniteMagnitude))
+        if measuredSizes.count >= 6 { measuredSizes.removeAll(keepingCapacity: true) }
+        measuredSizes[key] = size
+        return size
+    }
 
     init() {
         super.init(frame: .zero)
@@ -47,6 +58,7 @@ final class ChatMarkdownParagraphView: UIView {
     }
 
     private func applyConcealment() {
+        measuredSizes.removeAll(keepingCapacity: true)
         concealed.removeAll(keepingCapacity: true)
         document.enumerateAttribute(.chatSpoilerID, in: NSRange(location: 0, length: document.length)) { value, range, _ in
             if let id = value as? Int, !revealed.contains(id) { concealed.append((id, range)) }
@@ -59,6 +71,15 @@ final class ChatMarkdownParagraphView: UIView {
             for (_, range) in concealed {
                 for key in [NSAttributedString.Key.link, .backgroundColor, .strikethroughStyle, .underlineStyle] {
                     masked.removeAttribute(key, range: range)
+                }
+                // An attachment has its own ink and can expose its original
+                // source. Keep its metrics, but draw it only after reveal.
+                document.enumerateAttribute(.attachment, in: range) { value, subrange, _ in
+                    guard let original = value as? ChatMathAttachment else { return }
+                    let placeholder = ChatMathAttachment()
+                    placeholder.bounds = original.bounds
+                    masked.addAttribute(.attachment, value: placeholder, range: subrange)
+                    masked.removeAttribute(.chatMathSource, range: subrange)
                 }
                 masked.addAttribute(.foregroundColor, value: UIColor.clear, range: range)
             }
@@ -172,7 +193,7 @@ final class ChatMarkdownParagraphView: UIView {
         func appendVisible(_ range: NSRange) {
             guard range.length > 0 else { return }
             document.enumerateAttribute(.link, in: range) { value, subrange, _ in
-                let label = (document.string as NSString).substring(with: subrange)
+                let label = document.attributedSubstring(from: subrange).chatTextWithMathSource
                 guard !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                 let element = LinkElement(accessibilityContainer: self)
                 element.accessibilityLabel = label

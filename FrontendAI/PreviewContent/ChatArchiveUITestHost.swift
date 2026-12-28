@@ -31,6 +31,11 @@ struct ChatArchiveUITestHost: View {
         context.insert(activeChat)
         context.insert(archivedProjectChat)
         context.insert(archivedGeneralChat)
+        if ProcessInfo.processInfo.arguments.contains("--chat-archive-long-list") {
+            for index in 1...24 {
+                context.insert(Self.makeChat("Conversation \(index)"))
+            }
+        }
         for name in ["Reading club", "Release checklist", "Weekend ideas", "Yearly review"] {
             let chat = Self.makeChat(name)
             chat.isArchived = true

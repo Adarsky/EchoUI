@@ -9,19 +9,31 @@ struct BranchingChatUITestHost: View {
 
     // Retain the seeded store when SwiftUI rebuilds the host after the test server starts.
     private static let fixture: (container: ModelContainer, bot: BotModel, server: BranchPreviewReplyServer?) = {
-        let schema = Schema([
-            BotModel.self, APIServer.self, PersonaModel.self,
-            ChatHistory.self, ChatMessageEntity.self, ChatFolder.self
-        ])
-        let container = try! ModelContainer(
-            for: schema,
-            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
-        )
+        let container = StoreSchema.previewContainer()
         let bot = BotModel(
             name: "Branch preview", subtitle: "", date: "Today", avatarSystemName: "bubble.left",
             iconColorName: "blue", isPinned: false, greeting: "Welcome to the chat."
         )
+        if ProcessInfo.processInfo.arguments.contains("--chat-header-avatar") {
+            bot.name = "Alexandra Winterbourne"
+            bot.avatarData = UIImage(resource: .appIconPreview).pngData()
+        }
         container.mainContext.insert(bot)
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--legacy-character-theme") {
+            bot.name = "Mira"
+            var old = ChatAppearanceSnapshot.defaultValue
+            old.userBubbleRed = 0.81
+            old.userBubbleGreen = 0.24
+            old.userBubbleBlue = 0.45
+            old.userMessageBubbleWidthRatio = 0.95
+            old.userMessageBubbleCornerRadius = 18
+            old.botMessageBubbleWidthRatio = 1
+            old.botMessageBubbleCornerRadius = 24
+            UserDefaults.standard.removeObject(forKey: ChatAppearanceStorageKeys.migratedCharacterThemes)
+            ChatAppearanceStore.save(old, to: .bot, botID: bot.id, chatID: nil)
+        }
+        #endif
         let usesOldHistory = ProcessInfo.processInfo.arguments.contains("--chat-old-branch")
         let historyDate = usesOldHistory ? Date(timeIntervalSince1970: 1_754_006_400) : .now
         var messages = [
@@ -38,6 +50,39 @@ struct BranchingChatUITestHost: View {
         let fork = ChatMessageEntity(text: "The road splits here.", isUser: false, index: messages.count)
         messages.append(fork)
         messages.append(ChatMessageEntity(text: "Only in the original chat.", isUser: true, index: messages.count))
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("--generation-dots") {
+            bot.name = "Mira"
+            bot.avatarSystemName = "moon.stars.fill"
+            messages.first?.text = "The road forks at the old mill."
+            fork.text = "You reach the river at dusk."
+            messages.last?.text = "Is it safe to cross?"
+            var style = ChatAppearanceSnapshot.defaultValue
+            if ProcessInfo.processInfo.arguments.contains("--transparent-reply") {
+                fork.text = """
+                **Across the river**
+
+                - Red lanterns line the bank.
+                - A wooden bridge disappears into the mist.
+                - The lights are still moving.
+
+                Follow the lanterns.
+                """
+                style.userBubbleTransparent = true
+                style.botMessageBubbleWidthRatio = 1
+                style.botMessageFullWidth = ProcessInfo.processInfo.arguments.contains("--full-width-reply")
+                style.botBubbleTransparent = !style.botMessageFullWidth
+            }
+            if ProcessInfo.processInfo.arguments.contains("--generation-wallpaper"),
+               let path = ChatWallpaperStore.saveImage(UIImage(resource: .momentHarbor)) {
+                style.wallpaperPath = path
+                style.wallpaperTintOpacity = 0.53
+            }
+            if style != .defaultValue {
+                ChatAppearanceStore.save(style, to: .bot, botID: bot.id, chatID: nil)
+            }
+        }
+        #endif
         if ProcessInfo.processInfo.arguments.contains("--chat-reopened-story") {
             if ProcessInfo.processInfo.arguments.contains("--chat-long-history") {
                 for index in 0..<80 {

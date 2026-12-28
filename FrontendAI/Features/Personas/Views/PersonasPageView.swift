@@ -5,83 +5,89 @@ struct PersonasPageView: View {
     @Query private var personas: [PersonaModel]
     @Environment(\.modelContext) private var modelContext
     @Environment(PersonaManager.self) private var personaManager
-
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editorRoute: PersonaEditorRoute?
     @State private var expandedPersonaIDs: Set<UUID> = []
     @State private var errorMessage: String?
 
     var body: some View {
+        let current = personaManager.activePersona(from: personas)
         List {
             Section {
-                Text("Choose a persona for your chats. Fork one to try a different prompt.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                VStack(spacing: 5) {
+                    PersonaAvatar(current, size: 88)
+                        .padding(.bottom, 6)
+                    Text(current?.name ?? "Standard Assistant")
+                        .font(.title2.bold())
+                        .multilineTextAlignment(.center)
+                    Text("Default for chats")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityElement(children: .combine)
+                .listRowBackground(Color.clear)
+                .listRowInsets(.vertical, 4)
             }
 
-            Section("Default") {
+            Section {
                 Button {
-                    personaManager.selectPersona(nil)
+                    select(nil)
                 } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.crop.circle")
-                            .font(.title2)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, height: 44)
-                            .background(Color(.tertiarySystemFill), in: Circle())
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("No persona")
-                                .font(.body.weight(.medium))
-                                .foregroundStyle(.primary)
-                            Text("Use the standard assistant")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if personaManager.activePersonaID == nil {
-                            Image(systemName: "checkmark")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.tint)
-                        }
-                    }
-                    .frame(minHeight: 52)
-                    .contentShape(Rectangle())
+                    CharacterPersonaMenuRow(persona: nil, title: "No persona", isSelected: current == nil)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityValue(personaManager.activePersonaID == nil ? "Active" : "Inactive")
+                .accessibilityLabel("No persona")
+                .accessibilityValue(current == nil ? "Active" : "Inactive")
             }
 
-            Section("Personas") {
+            Section {
                 if personas.isEmpty {
-                    ContentUnavailableView(
-                        "No Personas Yet",
-                        systemImage: "person.crop.circle.badge.plus",
-                        description: Text("Create one to give your chats a custom voice.")
-                    )
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
-                } else {
-                    ForEach(PersonaOrganization.roots(in: personas)) { persona in
-                        PersonaBranchRow(
-                            persona: persona,
-                            allPersonas: personas,
-                            activePersonaID: personaManager.activePersonaID,
-                            expandedIDs: $expandedPersonaIDs,
-                            onSelect: { personaManager.selectPersona($0) },
-                            onEdit: { editorRoute = .edit($0.id) },
-                            onFork: { editorRoute = .fork($0.id) },
-                            onDelete: deletePersona
-                        )
-                        .listRowInsets(EdgeInsets())
-                        .listRowSeparator(.hidden)
+                    ContentUnavailableView {
+                        Label("No Personas Yet", systemImage: "person.crop.circle.badge.plus")
+                    } description: {
+                        Text("Create a persona to set the tone of your chats.")
+                    } actions: {
+                        Button("Create Persona") { editorRoute = .create }
+                            .buttonStyle(.borderedProminent)
                     }
+                }
+                ForEach(PersonaOrganization.rows(in: personas, expanded: expandedPersonaIDs)) { row in
+                    PersonaBranchRow(
+                        row: row, isSelected: current?.id == row.id,
+                        onSelect: { select(row.item) },
+                        onToggle: {
+                            withAnimation(reduceMotion ? nil : .snappy) {
+                                expandedPersonaIDs.formSymmetricDifference([row.id])
+                            }
+                        },
+                        onEdit: { editorRoute = .edit(row.id) },
+                        onFork: { editorRoute = .fork(row.id) },
+                        onDelete: { deletePersona(row.item) }
+                    )
+                    .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 8))
+                }
+            } header: {
+                if !personas.isEmpty { Text("Library") }
+            } footer: {
+                if !personas.isEmpty {
+                    Text("Tap a persona to set your default. Fork one to try a different prompt.")
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .tint(.blue)
         .navigationTitle("Your Personas")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
+        .sensoryFeedback(.selection, trigger: current?.id)
+        .onAppear {
+            var parent = current?.parentPersonaID
+            while let id = parent, expandedPersonaIDs.insert(id).inserted {
+                parent = personas.first { $0.id == id }?.parentPersonaID
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("New Persona", systemImage: "plus") {
@@ -100,14 +106,20 @@ struct PersonasPageView: View {
         }
     }
 
+    private func select(_ persona: PersonaModel?) {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.2)) {
+            personaManager.selectPersona(persona)
+        }
+    }
+
     @ViewBuilder
     private func editor(for route: PersonaEditorRoute) -> some View {
         switch route {
         case .create:
-            CreatePersonaView()
+            PersonaEditorView()
         case let .edit(personaID):
             if let persona = personas.first(where: { $0.id == personaID }) {
-                EditPersonaView(persona: persona)
+                PersonaEditorView(source: persona)
             } else {
                 unavailablePersona
             }
@@ -131,12 +143,13 @@ struct PersonasPageView: View {
     }
 
     private func deletePersona(_ persona: PersonaModel) {
+        let id = persona.id
         do {
             try PersonaOrganization.delete(persona, from: personas, in: modelContext)
-            if personaManager.activePersonaID == persona.id {
+            if personaManager.activePersonaID == id {
                 personaManager.selectPersona(nil)
             }
-            expandedPersonaIDs.remove(persona.id)
+            expandedPersonaIDs.remove(id)
         } catch {
             modelContext.rollback()
             errorMessage = error.localizedDescription
@@ -144,18 +157,10 @@ struct PersonasPageView: View {
     }
 }
 
-private enum PersonaEditorRoute: Hashable, Identifiable {
+private enum PersonaEditorRoute: Hashable {
     case create
     case edit(UUID)
     case fork(UUID)
-
-    var id: String {
-        switch self {
-        case .create: "create"
-        case let .edit(id): "edit-\(id)"
-        case let .fork(id): "fork-\(id)"
-        }
-    }
 }
 
 #Preview {

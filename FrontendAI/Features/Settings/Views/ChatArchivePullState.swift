@@ -6,29 +6,58 @@ struct ChatArchivePullState {
         case hide
     }
 
-    private static let topTolerance: CGFloat = 12
-    private static let revealDistance: CGFloat = 48
-    private static let hideDistance: CGFloat = 28
-
-    private var startOffset: CGFloat?
-
-    mutating func begin(at offset: CGFloat) {
-        startOffset = offset
+    private enum Gesture {
+        case pulling(origin: CGFloat)
+        case hiding(threshold: CGFloat)
     }
 
-    mutating func end(at offset: CGFloat, isRevealed: Bool) -> Action? {
-        defer { cancel() }
-        guard let startOffset else { return nil }
+    private static let topTolerance: CGFloat = 12
+    private static let revealDistance: CGFloat = 48
+    private static let cancelDistance: CGFloat = 36
+    private static let hideDistance: CGFloat = 22
+    private static let minimumUpwardMovement: CGFloat = 6
+
+    private var gesture: Gesture?
+    private(set) var distance: CGFloat = 0
+    private(set) var isReady = false
+
+    var isTracking: Bool { gesture != nil }
+    var progress: CGFloat { isReady ? 1 : distance / Self.revealDistance }
+
+    mutating func begin(at offset: CGFloat, isRevealed: Bool) {
+        cancel()
         if isRevealed {
-            return offset >= Self.hideDistance && offset > startOffset ? .hide : nil
+            gesture = .hiding(threshold: max(Self.hideDistance, offset + Self.minimumUpwardMovement))
+        } else if offset <= Self.topTolerance {
+            // A new pull must not inherit the previous bounce.
+            gesture = .pulling(origin: min(0, offset))
         }
-        if startOffset <= Self.topTolerance, offset <= min(0, startOffset) - Self.revealDistance {
-            return .reveal
+    }
+
+    mutating func update(at offset: CGFloat) -> Action? {
+        switch gesture {
+        case .pulling(let origin):
+            distance = max(0, origin - offset)
+            // Allow a little movement back while the finger lifts.
+            isReady = distance >= (isReady ? Self.cancelDistance : Self.revealDistance)
+        case .hiding(let threshold) where offset >= threshold:
+            cancel()
+            return .hide
+        default:
+            break
         }
         return nil
     }
 
+    mutating func end(at offset: CGFloat, willDecelerate: Bool) -> Action? {
+        if let action = update(at: offset) { return action }
+        // Only a swipe that started with a visible archive can hide it on inertia.
+        if case .hiding = gesture, willDecelerate { return nil }
+        defer { cancel() }
+        return isReady ? .reveal : nil
+    }
+
     mutating func cancel() {
-        startOffset = nil
+        self = ChatArchivePullState()
     }
 }

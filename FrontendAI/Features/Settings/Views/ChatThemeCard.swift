@@ -1,5 +1,35 @@
 import SwiftUI
 
+extension View {
+    func themeDeletionAlert(isPresented: Binding<Bool>, action: @escaping () -> Void) -> some View {
+        alert("Delete Theme?", isPresented: isPresented) {
+            Button("Delete Theme", role: .destructive, action: action)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Chats using this theme will keep their current appearance.")
+        }
+    }
+}
+
+struct ChatThemeMenu: ViewModifier {
+    var edit: (() -> Void)?
+    let apply: () -> Void
+    let delete: () -> Void
+    @State private var confirmsDeletion = false
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                if let edit { Button("Edit Theme", systemImage: "pencil", action: edit) }
+                Button("Use Theme", systemImage: "checkmark", action: apply)
+                Button("Delete Theme", systemImage: "trash", role: .destructive) {
+                    confirmsDeletion = true
+                }
+            }
+            .themeDeletionAlert(isPresented: $confirmsDeletion, action: delete)
+    }
+}
+
 struct ChatThemeCard: View {
     let preset: ChatAppearancePreset
     let characters: [BotModel]

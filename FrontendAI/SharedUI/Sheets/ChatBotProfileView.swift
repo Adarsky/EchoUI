@@ -7,84 +7,105 @@ struct ChatBotProfileView: View {
     let botID: UUID
     let chatAppearanceID: String?
     var currentChatTokenCount = 0
-    var tokenWindow: Int?
+    var contextHistory: ChatHistory?
+    var contextMessages: [ChatMessageModel] = []
+    var contextSystemPrompt = ""
     var personas: [PersonaModel] = []
     var currentPersona: PersonaModel?
     var globalPersona: PersonaModel?
     var hasPersonaOverride = false
+    var onOpenBookmark: (StoryDestination) -> Void = { _ in }
+    var activeHistoryID: PersistentIdentifier?
     var onViewHistory: () -> Void = { }
     var onSelectHistory: ((ChatHistory) -> Void)? = nil
+    var onDeleteHistory: ((PersistentIdentifier) -> Void)? = nil
     var onSelectPersona: (PersonaModel?) -> Void = { _ in }
     var onUseGlobalPersona: () -> Void = { }
 
     @EnvironmentObject private var apiManager: APIManager
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isPromptExpanded = false
+    @State private var loadedKey: ModelCapabilitiesStore.Key?
+    @State private var capabilities = ModelCapabilities()
     @State private var showThinkingEffort = false
     @State private var draftThinkingEffort = APIThinkingEffort.defaultValue
     @State private var showHistory = false
+    @State private var avatarScroll = CharacterAvatarScroll()
+    @State private var hasShownTokens = false
+    @State private var editingMoment: ChatMoment?
     @State private var showSettingsSaveError = false
     @State private var settingsSaveErrorMessage = ""
 
     var body: some View {
         List {
-                Section {
-                    CharSection
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-                Section {
-                    currentChatTokenSection
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-                Section("Character Persona") {
-                    personaPickerSection
-                }
-                Section {
-                    if selectedServer != nil {
-                        currentAPIServerRow
-                        currentAPIModelRow
-                        currentAPIThinkingEffortRow
-                    } else {
-                        Label("Select an API server to configure this character.", systemImage: "exclamationmark.triangle")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("Current API")
-                } footer: {
-                    if let selectedServer {
-                        modelSettingsFooter(for: selectedServer)
-                    }
-                }
-                Section("Chat settings") {
-                    MarkdownInstructionsToggle()
-
-                    NavigationLink {
-                        ChatAppearanceSettingsView(
-                            botID: botID,
-                            botName: bot.name,
-                            chatID: chatAppearanceID
-                        )
-                    } label: {
-                        Label("Chat Appearance", systemImage: "paintpalette")
-                    }
-
-                    NavigationLink {
-                        InputBarSettings()
-                    } label: {
-                        Label("Input Bar Appearance", systemImage: "arrow.up")
-                    }
-                }
-                //                characterPromptSection
-                //                characterDetailsSection
+            Section {
+                CharacterAvatarSpace(
+                    name: bot.name,
+                    motion: avatarScroll,
+                    hasPhoto: botModel.map { $0.avatarData != nil } ?? (bot.avatarData != nil)
+                )
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
             }
+            Section {
+                currentChatTokenSection
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            ProfileLibrary(botID: botID, activeID: activeHistoryID, open: onOpenBookmark) { editingMoment = $0 }
+            Section("Character Persona") {
+                personaPickerSection
+            }
+            Section {
+                if let selectedServer {
+                    CharacterAPIRow(icon: apiIcon, title: Text(selectedServer.name), detail: endpointHostText) {
+                        statusPill
+                    }
+                    currentAPIModelRow
+                    if loadedKey != modelKey {
+                        LabeledContent("Thinking Effort") { ProgressView() }
+                    } else if loadedKey != nil, capabilities.efforts.count > 1 {
+                        currentAPIThinkingEffortRow
+                    }
+                } else {
+                    Label("Select an API server to configure this character.", systemImage: "exclamationmark.triangle")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Current API")
+            } footer: {
+                if selectedServer != nil {
+                    Text("Changes apply only to this character.")
+                }
+            }
+            Section("Chat settings") {
+                if let history = contextHistory {
+                    NavigationLink {
+                        ChatCompactionView(history: history, messages: contextMessages,
+                                           systemPrompt: contextSystemPrompt)
+                    } label: {
+                        Label("Compact Context", systemImage: "arrow.down.right.and.arrow.up.left")
+                    }
+                    .accessibilityIdentifier("character.compact")
+                }
+                NavigationLink {
+                    ChatAppearanceSettingsView(
+                        botID: botID,
+                        botName: bot.name,
+                        chatID: chatAppearanceID
+                    )
+                } label: {
+                    Label("Chat Appearance", systemImage: "paintpalette")
+                }
+            }
+        }
+        .sheet(item: $editingMoment) { MomentEditor(moment: $0) }
         .scrollIndicators(showThinkingEffort ? .hidden : .visible)
         .background(Color(.systemGroupedBackground))
+        .modifier(CharacterAvatarHeader(bot: bot, model: botModel, motion: avatarScroll))
         .allowsHitTesting(!showThinkingEffort)
         .accessibilityHidden(showThinkingEffort)
         .overlayPreferenceValue(ThinkingEffortAnchorKey.self) { anchor in
@@ -92,6 +113,7 @@ struct ChatBotProfileView: View {
                 if showThinkingEffort {
                     ThinkingEffortOverlay(
                         selection: $draftThinkingEffort,
+                        efforts: capabilities.efforts,
                         sourceY: anchor.map { geometry[$0].midY } ?? geometry.size.height / 2
                     ) {
                         setThinkingEffortPresented(false)
@@ -99,6 +121,9 @@ struct ChatBotProfileView: View {
                     .transition(.opacity)
                 }
             }
+        }
+        .task(id: modelKey) {
+            await loadCapabilities()
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -111,10 +136,9 @@ struct ChatBotProfileView: View {
             }
         }
         .navigationDestination(isPresented: $showHistory) {
-            ChatHistoryListView(botID: botID, botName: bot.name, onSelectHistory: onSelectHistory)
-        }
-        .onChange(of: bot.id) { _, _ in
-            isPromptExpanded = false
+            ChatHistoryListView(
+                botID: botID, botName: bot.name, onSelectHistory: onSelectHistory, onDeleteHistory: onDeleteHistory
+            )
         }
         .onDisappear {
             if showThinkingEffort {
@@ -128,78 +152,14 @@ struct ChatBotProfileView: View {
         }
     }
 
-    private var CharSection: some View {
-        ZStack {
-            VStack(spacing: 14) {
-                avatarView
-
-                VStack(spacing: 4) {
-                    Text(bot.name)
-                        .font(.title.bold())
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-
-                    Text("Character profile")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.vertical, 26)
-            .padding(.horizontal, 18)
-        }
-        .frame(maxWidth: .infinity, alignment: .center)
-        .frame(minHeight: 224)
-        .clipShape(.rect(cornerRadius: 28))
-    }
-
-    private var avatarView: some View {
-        ZStack {
-            Circle()
-                .fill(bot.iconColor.opacity(0.18))
-                .frame(width: 122, height: 122)
-
-            if let data = bot.avatarData, let uiImage = UIImage(data: data) {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 108, height: 108)
-                    .clipShape(Circle())
-            } else {
-                Image(systemName: bot.avatarSystemName)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 76, height: 76)
-                    .foregroundStyle(bot.iconColor)
-            }
-        }
-        .shadow(color: bot.iconColor.opacity(0.2), radius: 12, y: 6)
-    }
-
     private var currentChatTokenSection: some View {
         CurrentTokenUsageBadge(
-            tokenUsageText: tokenUsageText,
-            emphasisColor: tokenUsageColor
+            usedTokens: currentChatTokenCount,
+            contextLength: loadedKey == modelKey ? capabilities.contextLength : nil,
+            rollOnAppear: !hasShownTokens
         )
-    }
-
-    private var currentAPIServerRow: some View {
-        HStack(spacing: 10) {
-            apiIconView
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(selectedServer?.name ?? "No API selected")
-                    .font(.headline)
-                    .lineLimit(1)
-
-                Text(endpointHostText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 8)
-            statusPill
-        }
+        .onAppear { hasShownTokens = true }
+        .accessibilityIdentifier("character.token-usage")
     }
 
     @ViewBuilder
@@ -208,29 +168,17 @@ struct ChatBotProfileView: View {
             NavigationLink {
                 CharacterModelPickerView(
                     selectedModelOverride: modelOverrideBinding,
-                    defaultModel: selectedServer.selectedModel,
-                    availableModels: availableModelIDs
+                    server: selectedServer,
+                    catalog: apiManager.characterModelCatalog
                 )
             } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "cpu")
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22)
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Model")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Text(effectiveModelName)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                    }
+                CharacterAPIRow(icon: Image(systemName: "cpu"), title: Text("Model"), detail: effectiveModelName) {
+                    EmptyView()
                 }
-                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(botModel == nil)
+            .accessibilityIdentifier("character.api-model")
         }
     }
 
@@ -247,7 +195,7 @@ struct ChatBotProfileView: View {
         if isPresented {
             draftThinkingEffort = selectedThinkingEffort
         }
-        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .smooth(duration: 0.25)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
             showThinkingEffort = isPresented
         }
         if !isPresented {
@@ -256,7 +204,8 @@ struct ChatBotProfileView: View {
     }
 
     private func commitThinkingEffortIfNeeded() {
-        guard let botModel, let selectedServer,
+        guard let botModel, let selectedServer, loadedKey == modelKey,
+              capabilities.efforts.contains(draftThinkingEffort),
               draftThinkingEffort != selectedThinkingEffort else { return }
         CharacterGenerationSettings.setThinkingEffortOverride(
             draftThinkingEffort,
@@ -266,22 +215,6 @@ struct ChatBotProfileView: View {
         saveCharacterSettings()
     }
 
-    @ViewBuilder
-    private func modelSettingsFooter(for server: APIServer) -> some View {
-        if selectedThinkingEffort == .on {
-            Label("ON is intended for small or older models that expose a simple thinking toggle.", systemImage: "info.circle")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        } else if selectedThinkingEffort == .max {
-            Label("Be careful, not all models support this parameter.", systemImage: "exclamationmark.triangle.fill")
-                .font(.footnote)
-                .foregroundStyle(.orange)
-        } else {
-            Text("This setting applies to this character on the selected \(server.type.displayName) server.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-    }
     private var personaPickerSection: some View {
         CharacterPersonaPicker(
             personas: personas,
@@ -291,82 +224,6 @@ struct ChatBotProfileView: View {
             onSelectPersona: onSelectPersona,
             onUseGlobalPersona: onUseGlobalPersona
         )
-    }
-
-    private var greetingSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            sectionHeader(title: "Greeting", systemImage: "bubble.left.and.text.bubble.right")
-
-            Text(renderedMarkdown(from: bot.greeting))
-                .font(.body)
-                .lineSpacing(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-        }
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16))
-    }
-
-    private var characterPromptSection: some View {
-        DisclosureGroup(isExpanded: $isPromptExpanded) {
-            Divider()
-                .padding(.vertical, 4)
-
-            Text(renderedMarkdown(from: bot.subtitle))
-                .font(.body)
-                .lineSpacing(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-        } label: {
-            Label {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Character Prompt")
-                        .font(.headline)
-                }
-            } icon: {
-                Image(systemName: "text.alignleft")
-                    .foregroundStyle(Color.accentColor)
-            }
-        }
-        .tint(.primary)
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16))
-    }
-
-    private var characterDetailsSection: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            sectionHeader(title: "Details", systemImage: "sparkles")
-            InfoRow(icon: "calendar", title: "Created", value: bot.date)
-            InfoRow(
-                icon: "number",
-                title: "Character ID",
-                value: bot.id.uuidString,
-                valueColor: .secondary,
-                lineLimit: 2
-            )
-        }
-        .padding(16)
-        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16))
-    }
-
-    @ViewBuilder
-    private var apiIconView: some View {
-        if let officialAPIIconName {
-            Image(officialAPIIconName)
-                .renderingMode(.template)
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(.primary)
-                .padding(7)
-                .frame(width: 36, height: 36)
-                .background(Color(.tertiarySystemGroupedBackground), in: Circle())
-        } else {
-            Image(systemName: "server.rack")
-                .font(.headline)
-                .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
-                .background(statusColor, in: Circle())
-        }
     }
 
     private var statusPill: some View {
@@ -382,13 +239,6 @@ struct ChatBotProfileView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(statusColor.opacity(0.12), in: Capsule())
-    }
-
-    private func sectionHeader(title: String, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.headline)
-            .foregroundStyle(.primary)
-            .symbolRenderingMode(.hierarchical)
     }
 
     private var selectedServer: APIServer? {
@@ -421,68 +271,52 @@ struct ChatBotProfileView: View {
         return CharacterGenerationSettings.resolvedThinkingEffort(
             for: botModel,
             botID: botID,
-            server: selectedServer
+            server: selectedServer,
+            capabilities: capabilities
         )
     }
 
-    private var effectiveModelName: String {
-        guard let selectedServer else { return "No model selected" }
+    private var modelKey: ModelCapabilitiesStore.Key? {
+        guard let selectedServer else { return nil }
         let model = CharacterGenerationSettings.resolvedModel(for: botModel, server: selectedServer)
-        return model.isEmpty ? "No model selected" : model
+        return model.isEmpty ? nil : .init(server: selectedServer, modelID: model)
     }
 
-    private var modelSourceText: String {
-        guard let selectedServer else { return "Server default" }
-        return CharacterGenerationSettings.modelOverride(for: botModel, server: selectedServer) == nil
-            ? "Server default"
-            : "Character override"
+    private var effectiveModelName: String {
+        modelKey?.modelID ?? "No model selected"
     }
 
-    private var availableModelIDs: [String] {
-        guard let selectedServer else { return [] }
-
-        var modelIDs = selectedServer.availableModels
-        if selectedServer.type == .openrouter {
-            modelIDs += APIModelCatalogCache
-                .cachedOpenRouterModels(for: selectedServer.baseURL)?
-                .map(\.id) ?? []
-        } else {
-            modelIDs += APIModelCatalogCache.cachedOpenAIModels(
-                for: selectedServer.type,
-                baseURL: selectedServer.baseURL
-            ) ?? []
+    private func loadCapabilities() async {
+        if loadedKey != modelKey { showThinkingEffort = false }
+        guard let key = modelKey, let selectedServer else {
+            loadedKey = nil
+            capabilities = ModelCapabilities()
+            return
         }
-        modelIDs.append(selectedServer.selectedModel)
-        if let override = CharacterGenerationSettings.modelOverride(for: botModel, server: selectedServer) {
-            modelIDs.append(override)
+        let result = await apiManager.modelCapabilities.load(key) {
+            try APIModelCatalogRequest.saved(selectedServer)
         }
-
-        var seen = Set<String>()
-        return modelIDs
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        guard !Task.isCancelled, key == modelKey else { return }
+        capabilities = result ?? key.fallback
+        loadedKey = key
     }
 
     private var endpointHostText: String {
         guard let selectedServer else { return "Select a server in chat settings" }
-        let normalizedBaseURL = selectedServer.type.normalizedBaseURL(selectedServer.baseURL)
-        guard let url = URL(string: normalizedBaseURL), let host = url.host else {
-            return selectedServer.type.displayName
-        }
-        return "\(selectedServer.type.displayName) · \(host)"
+        let provider = selectedServer.type.displayName
+        guard let host = normalizedAPIHost else { return provider }
+        return selectedServer.name.caseInsensitiveCompare(provider) == .orderedSame ? host : "\(provider) · \(host)"
     }
 
-    private var officialAPIIconName: String? {
-        guard let selectedServer, let host = normalizedAPIHost else { return nil }
-
-        switch selectedServer.type {
+    private var apiIcon: Image {
+        let host = normalizedAPIHost ?? ""
+        switch selectedServer?.type {
         case .openai where host == "api.openai.com":
-            return "AICompanyOpenAI"
+            return Image(.aiCompanyOpenAI)
         case .openrouter where host == "openrouter.ai" || host.hasSuffix(".openrouter.ai"):
-            return "AICompanyOpenRouter"
+            return Image(.aiCompanyOpenRouter)
         default:
-            return nil
+            return Image(systemName: "server.rack")
         }
     }
 
@@ -503,139 +337,12 @@ struct ChatBotProfileView: View {
         }
     }
 
-    private var effectiveTokenWindow: Int? {
-        guard let selectedServer, selectedServer.type == .openrouter else {
-            return tokenWindow
-        }
-
-        let modelID = CharacterGenerationSettings
-            .resolvedModel(for: botModel, server: selectedServer)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-
-        guard !modelID.isEmpty else { return tokenWindow }
-        return APIModelCatalogCache
-            .cachedOpenRouterModels(for: selectedServer.baseURL)?
-            .first { $0.id.lowercased() == modelID }?
-            .contextLength ?? tokenWindow
-    }
-
-    private var tokenUsageText: String {
-        guard let effectiveTokenWindow, effectiveTokenWindow > 0 else {
-            return "\(currentChatTokenCount.formatted()) tokens"
-        }
-        return "\(currentChatTokenCount.formatted()) / \(effectiveTokenWindow.formatted())"
-    }
-
-    private var tokenUsageColor: Color? {
-        guard let effectiveTokenWindow, effectiveTokenWindow > 0 else { return nil }
-        let progress = Double(currentChatTokenCount) / Double(effectiveTokenWindow)
-        return Self.tokenUsageColor(for: progress)
-    }
-
-    private static func tokenUsageColor(for progress: Double) -> Color {
-        let clampedProgress = max(0, progress)
-        if clampedProgress <= 0.1 {
-            return .green
-        }
-        if clampedProgress >= 1 {
-            return Color(red: 0.86, green: 0.08, blue: 0.24)
-        }
-
-        let stops: [(progress: Double, color: RGBColor)] = [
-            (0.1, RGBColor(red: 0.20, green: 0.72, blue: 0.32)),
-            (0.5, RGBColor(red: 0.95, green: 0.72, blue: 0.16)),
-            (0.85, RGBColor(red: 0.94, green: 0.38, blue: 0.12)),
-            (1.0, RGBColor(red: 0.86, green: 0.08, blue: 0.24))
-        ]
-
-        guard let upperIndex = stops.firstIndex(where: { clampedProgress <= $0.progress }) else {
-            return stops.last?.color.swiftUIColor ?? .red
-        }
-
-        let lowerIndex = max(0, upperIndex - 1)
-        let lower = stops[lowerIndex]
-        let upper = stops[upperIndex]
-        let segmentLength = upper.progress - lower.progress
-        let segmentProgress = segmentLength > 0
-            ? (clampedProgress - lower.progress) / segmentLength
-            : 0
-        return RGBColor.interpolate(
-            from: lower.color,
-            to: upper.color,
-            progress: segmentProgress
-        ).swiftUIColor
-    }
-
-    private func renderedMarkdown(from text: String) -> AttributedString {
-        let normalizedText = CharacterTextFormatting.normalized(text)
-        let fallback = normalizedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? "No content provided."
-            : normalizedText
-        let markdownText = CharacterTextFormatting.markdownPreservingLineBreaks(fallback)
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace,
-            failurePolicy: .returnPartiallyParsedIfPossible
-        )
-        return (try? AttributedString(markdown: markdownText, options: options))
-            ?? AttributedString(fallback)
-    }
-
     private func saveCharacterSettings() {
         do {
             try modelContext.save()
         } catch {
             settingsSaveErrorMessage = error.localizedDescription
             showSettingsSaveError = true
-        }
-    }
-}
-
-private struct RGBColor {
-    let red: Double
-    let green: Double
-    let blue: Double
-
-    var swiftUIColor: Color {
-        Color(red: red, green: green, blue: blue)
-    }
-
-    static func interpolate(from start: RGBColor, to end: RGBColor, progress: Double) -> RGBColor {
-        let clampedProgress = min(max(progress, 0), 1)
-        return RGBColor(
-            red: start.red + (end.red - start.red) * clampedProgress,
-            green: start.green + (end.green - start.green) * clampedProgress,
-            blue: start.blue + (end.blue - start.blue) * clampedProgress
-        )
-    }
-}
-
-private struct InfoRow: View {
-    let icon: String
-    let title: String
-    let value: String
-    var valueColor: Color = .primary
-    var lineLimit: Int = 1
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: icon)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(width: 22)
-
-            Text(title)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            Spacer(minLength: 12)
-
-            Text(value)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(valueColor)
-                .multilineTextAlignment(.trailing)
-                .lineLimit(lineLimit)
-                .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 }

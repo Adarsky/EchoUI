@@ -5,8 +5,8 @@ struct ChatInputBar: View {
     @Binding var inputText: String
     let isGenerating: Bool
     let isThinking: Bool
-    let sendButtonStyle: ChatInputBarSendButtonStyle
     let placeholder: String
+    let attachments: ChatAttachmentDraft?
 
     let onSend: (ChatSendSource?) -> Void
     let onStop: () -> Void
@@ -16,27 +16,39 @@ struct ChatInputBar: View {
 
     @FocusState private var isInputFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var inputFieldWidth: CGFloat = 0
     @State private var isExpandedEditorPresented = false
     @State private var showsExpandButton = false
     @State private var sendGeometry: ChatSendGeometry?
 
-    private let inputLineLimit = 5
+    private var inputLineLimit: Int {
+        hasInlineTray ? (dynamicTypeSize.isAccessibilitySize ? 1 : 2) : 5
+    }
     private let minimumInputHeight: CGFloat = 44
     private let inputVerticalPadding: CGFloat = 10
-    private let inputLeadingPadding: CGFloat = 14
+    private var hasAttachmentButton: Bool { attachments?.support.isAvailable == true }
+    private var inputLeadingPadding: CGFloat {
+        if hasInlineTray { return 10 }
+        return hasAttachmentButton ? minimumInputHeight + 4 : 14
+    }
+    private var trayHeight: CGFloat {
+        ChatAttachmentTray.height(for: attachments, compact: verticalSizeClass == .compact)
+    }
+    private var hasTray: Bool { trayHeight > 0 }
+    private var hasInlineTray: Bool { hasTray && verticalSizeClass == .compact }
     private let focusedHorizontalPadding: CGFloat = 16
     private let idleHorizontalPadding: CGFloat = 42
     private let idleInputMaxWidth: CGFloat = 560
-    private let sendButtonHeight: CGFloat = 32
+    private let sendButtonSize = CGSize(width: 40, height: 32)
     private let focusAnimation: Animation = .easeInOut(duration: 0.18)
 
     init(
         inputText: Binding<String>,
         isGenerating: Bool,
         isThinking: Bool,
-        sendButtonStyle: ChatInputBarSendButtonStyle,
         placeholder: String,
+        attachments: ChatAttachmentDraft? = nil,
         onSend: @escaping (ChatSendSource?) -> Void,
         onStop: @escaping () -> Void,
         onGenerateResponse: (() -> Void)? = nil,
@@ -46,8 +58,8 @@ struct ChatInputBar: View {
         self._inputText = inputText
         self.isGenerating = isGenerating
         self.isThinking = isThinking
-        self.sendButtonStyle = sendButtonStyle
         self.placeholder = placeholder
+        self.attachments = attachments
         self.onSend = onSend
         self.onStop = onStop
         self.onGenerateResponse = onGenerateResponse
@@ -85,7 +97,7 @@ struct ChatInputBar: View {
 
     private var buttonVisualState: ButtonVisualState {
         if isGenerating { return isThinking ? .thinking : .generating }
-        if onGenerateResponse != nil && inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !hasTray && onGenerateResponse != nil && inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return .reply
         }
         return .idle
@@ -123,7 +135,8 @@ struct ChatInputBar: View {
             ExpandedTextEditorSheet(
                 text: $inputText,
                 title: "Edit Message",
-                placeholder: placeholder
+                placeholder: placeholder,
+                allowsChatFormatting: true
             )
         }
         .onDisappear {
@@ -133,22 +146,56 @@ struct ChatInputBar: View {
     }
 
     private var inputBarMaxWidth: CGFloat {
-        isInputFocused ? .infinity : idleInputMaxWidth
+        isInputFocused || hasInlineTray ? .infinity : idleInputMaxWidth
     }
 
     private var inputBarHorizontalPadding: CGFloat {
-        isInputFocused ? focusedHorizontalPadding : idleHorizontalPadding
+        if hasTray || (isInputFocused && hasAttachmentButton) { return 12 }
+        return isInputFocused ? focusedHorizontalPadding : idleHorizontalPadding
     }
 
-    private var sendButtonEdgeInset: CGFloat {
-        max(0, (minimumInputHeight - sendButtonHeight) / 2)
+    private var sendButtonInset: CGFloat {
+        (minimumInputHeight - sendButtonSize.height) / 2
     }
 
     private var inputTrailingPadding: CGFloat {
-        sendButtonStyle.buttonWidth + sendButtonEdgeInset * 2
+        sendButtonSize.width + 2 * sendButtonInset
     }
 
     private var inputField: some View {
+        // Keep the text field alive across rotations. Above a landscape keyboard
+        // the attachment strip shares a row with the editor.
+        let layout = hasInlineTray ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        return layout {
+            if let attachments, hasTray {
+                ChatAttachmentTray(draft: attachments, height: trayHeight, inputFocused: $isInputFocused)
+                    .padding(.leading, hasInlineTray && hasAttachmentButton ? 40 : 0)
+            }
+            editor
+        }
+        .glassEffect(.regular.interactive(), in: inputFieldShape)
+        .overlay(alignment: hasInlineTray ? .leading : .bottomLeading) {
+            if let attachments, hasAttachmentButton {
+                ChatAttachmentButton(draft: attachments)
+                    .padding(.leading, 2)
+                    .disabled(isGenerating)
+            }
+        }
+        .overlay(alignment: hasInlineTray && !showsExpandButton ? .trailing : .bottomTrailing) {
+            sendButton.disabled(attachments?.loading == true)
+        }
+        .overlay(alignment: .topTrailing) {
+            expandButton
+                .padding(.top, hasInlineTray ? 0 : trayHeight)
+                .opacity(showsExpandButton ? 1 : 0)
+                .allowsHitTesting(showsExpandButton)
+                .accessibilityHidden(!showsExpandButton)
+        }
+        .onChange(of: trayHeight) { publishMeasuredHeight() }
+        .onChange(of: hasAttachmentButton) { publishMeasuredHeight() }
+    }
+
+    private var editor: some View {
         // Only current draft text determines the height. A multiline TextField can
         // keep its previous intrinsic height briefly after clearing or dismissing the keyboard.
         ZStack(alignment: .topLeading) {
@@ -175,20 +222,6 @@ struct ChatInputBar: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .focused($isInputFocused)
                 .opacity(hidesDepartingText && inputText.isEmpty ? 0 : 1)
-        }
-        .glassEffect(.regular.interactive(), in: inputFieldShape)
-        .overlay(alignment: .bottomTrailing) {
-            sendButton
-                .padding(.trailing, sendButtonEdgeInset)
-                .padding(.bottom, sendButtonEdgeInset)
-        }
-        .overlay(alignment: .topTrailing) {
-            expandButton
-                .padding(.top, sendButtonEdgeInset)
-                .padding(.trailing, sendButtonEdgeInset)
-                .opacity(showsExpandButton ? 1 : 0)
-                .allowsHitTesting(showsExpandButton)
-                .accessibilityHidden(!showsExpandButton)
         }
         .background {
             ChatSendGeometryReader { sendGeometry = $0 }
@@ -227,17 +260,18 @@ struct ChatInputBar: View {
             Image(systemName: visualState.symbolName)
                 .font(.system(size: 18, weight: .semibold))
                 .contentTransition(.symbolEffect(.replace.magic(fallback: .replace)))
-                .foregroundColor(Color(.black))
-                .frame(width: sendButtonStyle.buttonWidth, height: sendButtonHeight)
+                .foregroundStyle(.black)
+                .frame(width: sendButtonSize.width, height: sendButtonSize.height)
                 .symbolEffect(
                     .breathe.pulse.byLayer,
                     options: .repeat(.continuous),
                     isActive: visualState == .thinking
                 )
+                .glassEffect(.regular.tint(.white).interactive())
+                .padding(sendButtonInset)
+                .contentShape(.rect)
         }
-        .buttonBorderShape(.capsule)
-        .glassEffect(.regular.tint(.white.opacity(1.0)).interactive())
-        .frame(width: sendButtonStyle.buttonWidth, height: sendButtonHeight)
+        .buttonStyle(.plain)
         .accessibilityLabel(visualState.title)
         .animation(.easeInOut(duration: 0.28), value: visualState)
     }
@@ -251,17 +285,9 @@ struct ChatInputBar: View {
         .labelStyle(.iconOnly)
         .font(.body.weight(.semibold))
         .foregroundStyle(.secondary)
-        .frame(width: 44, height: 44)
+        .frame(width: inputTrailingPadding, height: minimumInputHeight)
         .contentShape(.rect)
         .buttonStyle(.plain)
-    }
-
-    private var addButton: some View {
-        return Button{} label: {
-            Image(systemName: "plus")
-                .font(.system(size: 27, weight: .semibold))
-        }
-        .buttonStyle(.borderless)
     }
 
     private func performPrimaryAction() {
@@ -276,7 +302,17 @@ struct ChatInputBar: View {
             break
         }
 
+        if hasTray {
+            if attachments?.loading != true { onSend(nil) }
+            return
+        }
         guard !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if ChatCompactionPlan.command(inputText) != nil {
+            // This opens a sheet and never inserts a bubble.
+            isInputFocused = false
+            onSend(nil)
+            return
+        }
         // A scrolled editor can show a different text slice from the static source layout.
         let geometry = measuredInputMetrics(for: inputFieldWidth).lineCount <= inputLineLimit ? sendGeometry : nil
         let source = geometry.map {
@@ -300,8 +336,8 @@ struct ChatInputBar: View {
     private func publishMeasuredHeight(for width: CGFloat? = nil) {
         let metrics = measuredInputMetrics(for: width ?? inputFieldWidth)
         Task { @MainActor in
-            showsExpandButton = metrics.lineCount >= inputLineLimit
-            onMeasuredHeightChange(metrics.height)
+            showsExpandButton = !inputText.isEmpty && metrics.lineCount >= inputLineLimit
+            onMeasuredHeightChange(hasInlineTray ? max(metrics.height, trayHeight) : metrics.height + trayHeight)
         }
     }
 
@@ -353,7 +389,6 @@ private struct ChatInputBarPreviewHost: View {
             inputText: $inputText,
             isGenerating: isGenerating,
             isThinking: isThinking,
-            sendButtonStyle: ChatInputBarSendButtonStyle.defaultValue,
             placeholder: "Message Assistant",
             onSend: { _ in },
             onStop: {

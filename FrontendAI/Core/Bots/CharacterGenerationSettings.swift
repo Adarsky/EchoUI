@@ -38,30 +38,31 @@ enum CharacterGenerationSettings {
         server: APIServer,
         defaults: UserDefaults = .standard
     ) -> APIThinkingEffort? {
-        if let rawValue = bot?.thinkingEffortOverrideRawValue,
-           let effort = APIThinkingEffort(rawValue: rawValue) {
-            return effort
+        if let rawValue = bot?.thinkingEffortOverrideRawValue {
+            return APIThinkingEffort.value(from: rawValue)
         }
 
         guard let key = legacyThinkingEffortKey(botID: botID, serverID: server.uuid),
               let rawValue = defaults.string(forKey: key) else {
             return nil
         }
-        return APIThinkingEffort(rawValue: rawValue)
+        return APIThinkingEffort.value(from: rawValue)
     }
 
     static func resolvedThinkingEffort(
         for bot: BotModel?,
         botID: UUID?,
         server: APIServer,
+        capabilities: ModelCapabilities? = nil,
         defaults: UserDefaults = .standard
     ) -> APIThinkingEffort {
-        thinkingEffortOverride(
+        let requested = thinkingEffortOverride(
             for: bot,
             botID: botID,
             server: server,
             defaults: defaults
         ) ?? server.thinkingEffort
+        return capabilities?.resolved(requested) ?? requested
     }
 
     static func setThinkingEffortOverride(

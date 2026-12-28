@@ -26,7 +26,6 @@ struct MessageEditorUITestHost: View {
                     composer: .init(
                         isGenerating: false,
                         isThinking: false,
-                        sendButtonStyle: .defaultValue,
                         placeholder: "Message"
                     )
                 ),

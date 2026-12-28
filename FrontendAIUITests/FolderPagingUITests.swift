@@ -14,15 +14,24 @@ final class FolderPagingUITests: XCTestCase {
 
         list.swipeUp()
         XCTAssertFalse(travelChat.exists && travelChat.isHittable)
+        XCTAssertTrue(bar.exists)
         XCTAssertLessThan(bar.frame.height, largeTitleHeight)
 
         // UIKit can expose an offscreen large title in the accessibility tree.
-        let image = try XCTUnwrap(bar.screenshot().image.cgImage)
+        let screenshot = bar.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "Collapsed chat navigation title"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let image = try XCTUnwrap(screenshot.image.cgImage)
         let request = VNRecognizeTextRequest()
         request.recognitionLanguages = ["en-US"]
+        // With Search beside the title, Vision alternates between "UI" and "Ul"
+        // on the same glyphs. Require the exact name in the bar and on screen.
+        request.customWords = ["Echo UI"]
         try VNImageRequestHandler(cgImage: image).perform([request])
-        let titles = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-        XCTAssertTrue(titles.contains { $0.localizedCaseInsensitiveContains("Echo UI") }, "Visible title: \(titles)")
+        let titles = (request.results ?? []).flatMap { $0.topCandidates(2).map(\.string) }
+        XCTAssertTrue(titles.contains("Echo UI"), "Visible title: \(titles)")
 
         list.swipeDown()
         XCTAssertTrue(app.buttons["All"].isSelected && travelChat.isHittable)

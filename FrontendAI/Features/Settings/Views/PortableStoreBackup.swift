@@ -3,9 +3,9 @@ import SQLite3
 
 enum PortableStoreBackup {
     static let fileExtension = "frontendai-backup"
-    // New backups are self-contained SQLite files. Only the legacy JSON format
-    // needs the smaller cap because decoding base64 duplicates its contents in RAM.
-    static let maximumStoreByteCount = 1_024 * 1_024 * 1_024
+    // Disk-backed transfers are limited only by the platform's addressable file
+    // size. Only legacy JSON/base64 decoding needs small, in-memory limits.
+    static let maximumStoreByteCount = Int.max
     static let maximumArchiveByteCount = 128 * 1_024 * 1_024
 
     private static let format = "frontendai-store-backup-v1"
@@ -18,41 +18,60 @@ enum PortableStoreBackup {
 
     static func makeBackupFile(
         from files: [StoreRecoveryFileSnapshot],
-        snapshotLiveStore: Bool = false
+        snapshotLiveStore: Bool = false,
+        includeAppData: Bool = false,
+        password: String? = nil,
+        defaults: UserDefaults = .standard,
+        encryptionEvent: (@Sendable (BackupEncryptionEvent) -> Void)? = nil,
+        progress: (@Sendable (Double) -> Void)? = nil
     ) throws -> URL {
+        try Task.checkCancellation()
         guard let storeFile = files.first(where: { $0.exists && $0.name == "FrontendAI.store" }) else {
             throw PortableStoreBackupError.noStoreFile
         }
         let fileManager = FileManager.default
         let directory = fileManager.temporaryDirectory
             .appendingPathComponent("FrontendAI-Export-\(UUID().uuidString)", isDirectory: true)
+        let staging = directory.appendingPathComponent("Contents", isDirectory: true)
         let destination = directory.appendingPathComponent("FrontendAI.\(fileExtension)")
+        let report = password == nil ? nil : encryptionEvent
         do {
+            report?(.collecting)
             try StoreFileProtectionManager.protectDirectory(directory, excludeFromDeviceBackup: true)
+            try StoreFileProtectionManager.protectDirectory(staging, excludeFromDeviceBackup: true)
+            var paths = [storeFile.name]
+            if includeAppData {
+                paths += try AppBackupFiles.stage(
+                    from: storeFile.url.deletingLastPathComponent(), in: staging,
+                    liveDefaults: snapshotLiveStore ? defaults : nil
+                )
+            }
+
+            report?(.snapshot)
+            let snapshot = staging.appendingPathComponent(storeFile.name)
             if snapshotLiveStore {
-                try SQLiteStoreSnapshot.writeSnapshot(
-                    from: storeFile.url, to: destination, maximumByteCount: maximumStoreByteCount
+                try PortableStoreSnapshot.write(from: storeFile.url, to: snapshot)
+            } else {
+                // Opening a WAL database can change its sidecars. Work on a copy
+                // so exporting never modifies the saved recovery point.
+                let source = directory.appendingPathComponent("Source", isDirectory: true)
+                try StoreFileProtectionManager.protectDirectory(source, excludeFromDeviceBackup: true)
+                for file in files where file.exists && allowedFileNames.contains(file.name) {
+                    try copyStoreFile(from: file.url, to: source.appendingPathComponent(file.name))
+                }
+                try PortableStoreSnapshot.write(from: source.appendingPathComponent(storeFile.name), to: snapshot)
+                try fileManager.removeItem(at: source)
+            }
+            try Task.checkCancellation()
+            if includeAppData || password != nil {
+                try BackupArchive.write(
+                    from: staging, paths: paths, to: destination, password: password,
+                    encryptionEvent: report, progress: progress
                 )
             } else {
-                // Opening a WAL database can change its sidecars. Snapshot a copy
-                // so exporting never modifies the saved recovery point.
-                let sourceDirectory = directory.appendingPathComponent("Source", isDirectory: true)
-                try StoreFileProtectionManager.protectDirectory(sourceDirectory, excludeFromDeviceBackup: true)
-                var remainingBytes = maximumStoreByteCount
-                for file in files where file.exists && allowedFileNames.contains(file.name) {
-                    let copiedBytes = try copyBoundedFile(
-                        from: file.url,
-                        to: sourceDirectory.appendingPathComponent(file.name),
-                        maximumByteCount: remainingBytes
-                    )
-                    remainingBytes -= copiedBytes
-                }
-                try SQLiteStoreSnapshot.writeSnapshot(
-                    from: sourceDirectory.appendingPathComponent("FrontendAI.store"),
-                    to: destination, maximumByteCount: maximumStoreByteCount
-                )
-                try fileManager.removeItem(at: sourceDirectory)
+                try fileManager.moveItem(at: snapshot, to: destination)
             }
+            try fileManager.removeItem(at: staging)
             try Task.checkCancellation()
             return destination
         } catch {
@@ -63,38 +82,73 @@ enum PortableStoreBackup {
 
     static func importBackupFile(
         at url: URL,
-        storeURL: URL = StoreRecoveryManager.defaultStoreURL()
+        storeURL: URL = StoreRecoveryManager.defaultStoreURL(),
+        password: String? = nil,
+        progress: (@Sendable (Double) -> Void)? = nil
     ) throws -> StoreBackupSnapshot {
-        let input = try FileHandle(forReadingFrom: url)
+        try Task.checkCancellation()
         let header: Data
         do {
-            header = try input.read(upToCount: 16) ?? Data()
-            try input.close()
-        } catch {
-            try? input.close()
-            throw error
+            let input = try FileHandle(forReadingFrom: url)
+            defer { try? input.close() }
+            header = try input.read(upToCount: BackupArchive.magic.count) ?? Data()
         }
-        guard header == Data("SQLite format 3\0".utf8) else {
+        let isArchive = header == BackupArchive.magic
+        guard isArchive || (password == nil && header == Data("SQLite format 3\0".utf8)) else {
+            guard password == nil else { throw BackupArchiveError.corrupt }
             return try importBackupData(readImportData(from: url), storeURL: storeURL)
         }
 
+        return try stageImport(storeURL: storeURL) { staging in
+            if isArchive {
+                try BackupArchive.unpack(at: url, into: staging, password: password, progress: progress)
+            } else {
+                let store = staging.appendingPathComponent("FrontendAI.store")
+                try copyBoundedFile(from: url, to: store, maximumByteCount: maximumStoreByteCount, progress: progress)
+            }
+        }
+    }
+
+    private static func stageImport(
+        storeURL: URL, extract: (URL) throws -> Void
+    ) throws -> StoreBackupSnapshot {
+        let manager = FileManager.default
+        let root = StoreBackupManager.backupsRootURL(for: storeURL)
+        // Keep interrupted, potentially decrypted imports out of persistent
+        // recovery storage. Both locations are on the app container volume.
+        let staging = manager.temporaryDirectory.appendingPathComponent("FrontendAI-Import-\(UUID())", isDirectory: true)
+        try StoreFileProtectionManager.protectDirectory(root, excludeFromDeviceBackup: true)
+        defer { try? manager.removeItem(at: staging) }
+        try StoreFileProtectionManager.protectDirectory(staging, excludeFromDeviceBackup: true)
+        try extract(staging)
+        try StoreBackupCleanup.validateContents(of: staging, storeURL: storeURL)
+        try StoreBackupValidation.validate(staging.appendingPathComponent("FrontendAI.store"))
+        try Task.checkCancellation()
         let directory = importedBackupURL(for: storeURL)
-        let destination = directory.appendingPathComponent("FrontendAI.store")
-        do {
-            try StoreFileProtectionManager.protectDirectory(directory, excludeFromDeviceBackup: true)
-            try copyBoundedFile(from: url, to: destination, maximumByteCount: maximumStoreByteCount)
-            try StoreBackupValidation.validate(destination)
-            try Task.checkCancellation()
-            return StoreBackupSnapshot(url: directory, files: [StoreRecoveryFileSnapshot(url: destination)])
-        } catch {
-            try? FileManager.default.removeItem(at: directory)
-            throw error
+        try manager.moveItem(at: staging, to: directory)
+        return StoreRecoveryManager.backupSnapshot(in: directory, storeURL: storeURL)
+    }
+
+    /// The source is already local and closed. Prefer a copy-on-write APFS
+    /// clone for validation and saved backups, falling back to streaming.
+    static func copyStoreFile(from source: URL, to destination: URL) throws {
+        try Task.checkCancellation()
+        guard try FileManager.default.attributesOfItem(atPath: source.path)[.type] as? FileAttributeType == .typeRegular else {
+            throw PortableStoreBackupError.invalidStoreFile
+        }
+        if clonefile(source.path, destination.path, 0) == 0 {
+            try StoreFileProtectionManager.protectItem(destination)
+        } else {
+            try copyBoundedFile(from: source, to: destination, maximumByteCount: maximumStoreByteCount)
         }
     }
 
     /// Bounded, cancellable disk-to-disk transfer; never materializes the store in memory.
     @discardableResult
-    static func copyBoundedFile(from source: URL, to destination: URL, maximumByteCount: Int) throws -> Int {
+    static func copyBoundedFile(
+        from source: URL, to destination: URL, maximumByteCount: Int,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) throws -> Int {
         let values = try source.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values.isRegularFile == true else { throw PortableStoreBackupError.invalidStoreFile }
         guard let fileSize = values.fileSize, fileSize <= maximumByteCount else {
@@ -108,73 +162,38 @@ enum PortableStoreBackup {
         var written = 0
         while true {
             try Task.checkCancellation()
-            guard let chunk = try input.read(upToCount: 1_024 * 1_024), !chunk.isEmpty else { break }
-            guard chunk.count <= maximumByteCount - written else {
-                throw PortableStoreBackupError.storeTooLarge
+            let count = try autoreleasepool {
+                guard let chunk = try input.read(upToCount: 1_024 * 1_024), !chunk.isEmpty else { return 0 }
+                guard chunk.count <= fileSize - written else { throw PortableStoreBackupError.invalidStoreFile }
+                try output.write(contentsOf: chunk)
+                return chunk.count
             }
-            try output.write(contentsOf: chunk)
-            written += chunk.count
+            if count == 0 { break }
+            written += count
+            progress?(Double(written) / Double(fileSize))
         }
+        guard written == fileSize else { throw PortableStoreBackupError.invalidStoreFile }
         try output.synchronize()
         try StoreFileProtectionManager.protectItem(destination)
         return written
     }
 
-    // Retained for legacy-format compatibility and its regression fixtures.
-
+    #if DEBUG
+    // Regression fixtures for the old reader use the same sanitized database.
     static func makeBackupData(
         from files: [StoreRecoveryFileSnapshot],
         snapshotLiveStore: Bool = false
     ) throws -> Data {
-        let existingFiles = files.filter(\.exists)
-        guard let storeFile = existingFiles.first(where: { $0.name == "FrontendAI.store" }) else {
-            throw PortableStoreBackupError.noStoreFile
-        }
-
-        let payloadFiles: [PortableStoreBackupFile]
-        if snapshotLiveStore {
-            payloadFiles = [
-                PortableStoreBackupFile(
-                    name: storeFile.name,
-                    data: try SQLiteStoreSnapshot.makeSnapshotData(
-                        from: storeFile.url,
-                        maximumByteCount: maximumDecodedByteCount
-                    ),
-                    modifiedAt: storeFile.modifiedAt
-                )
-            ]
-        } else {
-            let eligibleFiles = existingFiles.filter { allowedFileNames.contains($0.name) }
-            let totalFileBytes = eligibleFiles.reduce(Int64(0)) { total, file in
-                total + max(0, file.byteCount)
-            }
-            guard totalFileBytes <= Int64(maximumDecodedByteCount) else {
-                throw PortableStoreBackupError.decodedPayloadTooLarge
-            }
-
-            payloadFiles = try eligibleFiles
-                .map { file in
-                    PortableStoreBackupFile(
-                        name: file.name,
-                        data: try Data(contentsOf: file.url),
-                        modifiedAt: file.modifiedAt
-                    )
-                }
-        }
-
-        let totalPayloadBytes = payloadFiles.reduce(into: 0) { total, file in
-            total += file.data.count
-        }
-        guard totalPayloadBytes <= maximumDecodedByteCount else {
+        let snapshot = try makeBackupFile(from: files, snapshotLiveStore: snapshotLiveStore)
+        defer { FrontendAIBackupDocument(url: snapshot).removeTemporaryFile() }
+        let file = StoreRecoveryFileSnapshot(url: snapshot)
+        guard file.byteCount <= maximumDecodedByteCount else {
             throw PortableStoreBackupError.decodedPayloadTooLarge
         }
-
         let payload = PortableStoreBackupPayload(
-            format: format,
-            createdAt: Date(),
-            files: payloadFiles
+            format: format, createdAt: Date(),
+            files: [PortableStoreBackupFile(name: "FrontendAI.store", data: try Data(contentsOf: snapshot), modifiedAt: file.modifiedAt)]
         )
-
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let encoded = try encoder.encode(payload)
@@ -183,6 +202,7 @@ enum PortableStoreBackup {
         }
         return encoded
     }
+    #endif
 
     static func importBackupData(_ data: Data, storeURL: URL = StoreRecoveryManager.defaultStoreURL()) throws -> StoreBackupSnapshot {
         guard data.count <= maximumArchiveByteCount else {
@@ -220,31 +240,13 @@ enum PortableStoreBackup {
             throw PortableStoreBackupError.invalidStoreFile
         }
 
-        let importedBackupURL = importedBackupURL(for: storeURL)
-
-        do {
-            try StoreFileProtectionManager.protectDirectory(importedBackupURL, excludeFromDeviceBackup: true)
-
+        return try stageImport(storeURL: storeURL) { staging in
             for file in payload.files {
                 try Task.checkCancellation()
-                let destinationURL = importedBackupURL.appendingPathComponent(file.name)
-                try file.data.write(to: destinationURL, options: [.atomic])
-                try StoreFileProtectionManager.protectItem(destinationURL)
+                let destination = staging.appendingPathComponent(file.name)
+                try file.data.write(to: destination, options: [.atomic, .completeFileProtection])
             }
-            try StoreBackupValidation.validate(importedBackupURL.appendingPathComponent("FrontendAI.store"))
-            try Task.checkCancellation()
-        } catch {
-            try? FileManager.default.removeItem(at: importedBackupURL)
-            throw error
         }
-
-        return StoreBackupSnapshot(
-            url: importedBackupURL,
-            files: StoreBackupManager.storeFileURLs(for: storeURL)
-                .map { importedBackupURL.appendingPathComponent($0.lastPathComponent) }
-                .map { StoreRecoveryFileSnapshot(url: $0) }
-                .filter(\.exists)
-        )
     }
 
     static func defaultFileName(prefix: String = "FrontendAI") -> String {
@@ -314,7 +316,7 @@ enum PortableStoreBackupError: LocalizedError {
         case .decodedPayloadTooLarge:
             return "The legacy backup contents exceed the 96 MB limit. Export a new backup with the current app version."
         case .storeTooLarge:
-            return "This data store exceeds the 1 GB backup limit."
+            return "This data store exceeds the supported file size."
         case .invalidFileList:
             return "The backup contains unexpected or duplicate store files."
         case .invalidStoreFile:
@@ -485,6 +487,15 @@ enum SQLiteStoreSnapshot {
         try Task.checkCancellation()
         try StoreFileProtectionManager.protectItem(destinationURL)
         succeeded = true
+    }
+
+    static func makeStandalone(at url: URL) throws {
+        var connection: OpaquePointer?
+        defer { if let connection { sqlite3_close(connection) } }
+        guard sqlite3_open_v2(url.path, &connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            throw PortableStoreBackupError.invalidStoreFile
+        }
+        try useDeleteJournalMode(in: connection)
     }
 
     private static func useDeleteJournalMode(in database: OpaquePointer?) throws {

@@ -6,9 +6,10 @@ struct APIThinkingEffortTests {
     @Test
     func availableSettingsUseTheRequestedOrder() {
         #expect(APIThinkingEffort.allCases.map(\.displayName) == [
-            "None", "On", "Low", "Medium", "High", "Extra High", "Max"
+            "Default", "Instant", "Minimal", "Low", "Medium", "High", "Extra High", "Max"
         ])
-        #expect(APIThinkingEffort.on.pickerDisplayName == "ON (Small/Older Models)")
+        #expect(APIThinkingEffort.value(from: "on") == .automatic)
+        #expect(APIThinkingEffort.defaultValue == .automatic)
         #expect(APIThinkingEffort.xhigh.rawValue == "xhigh")
     }
 
@@ -35,14 +36,14 @@ struct APIThinkingEffortTests {
     }
 
     @Test
-    func openAICompatibleOnUsesEnableThinking() {
-        let enabledBody = APIService.makeOpenAIRequestBody(
+    func automaticLeavesReasoningToTheModel() {
+        let automaticBody = APIService.makeOpenAIRequestBody(
             messages: [],
-            config: makeConfig(type: .openai, thinkingEffort: .on)
+            config: makeConfig(type: .openai, thinkingEffort: .automatic)
         )
 
-        #expect(enabledBody["enable_thinking"] as? Bool == true)
-        #expect(enabledBody["reasoning_effort"] == nil)
+        #expect(automaticBody["enable_thinking"] == nil)
+        #expect(automaticBody["reasoning_effort"] == nil)
     }
 
     @Test
@@ -51,17 +52,16 @@ struct APIThinkingEffortTests {
             messages: [],
             config: makeConfig(type: .openrouter, thinkingEffort: .max)
         )
-        let toggleBody = APIService.makeOpenRouterRequestBody(
+        let automaticBody = APIService.makeOpenRouterRequestBody(
             messages: [],
-            config: makeConfig(type: .openrouter, thinkingEffort: .on)
+            config: makeConfig(type: .openrouter, thinkingEffort: .automatic)
         )
         let effort = try #require(effortBody["reasoning"] as? [String: Any])
-        let toggle = try #require(toggleBody["reasoning"] as? [String: Any])
 
         #expect(effort["effort"] as? String == "max")
         #expect(effort["enabled"] == nil)
-        #expect(toggle["enabled"] as? Bool == true)
-        #expect(toggle["effort"] == nil)
+        #expect(automaticBody["reasoning"] == nil)
+        #expect(automaticBody["include_reasoning"] == nil)
     }
 
     @Test

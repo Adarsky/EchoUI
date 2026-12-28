@@ -3,27 +3,17 @@ import SwiftData
 
 struct CacheView: View {
     @Environment(\.modelContext) private var modelContext
-    @Environment(PrivateChatAccess.self) private var privateChatAccess: PrivateChatAccess?
-    @Query private var folders: [ChatFolder]
-    @Query private var bots: [BotModel]
-    @Query private var histories: [ChatHistory]
+    private var usage = UsageQuery()
     @State private var rowPendingDeletion: CacheRow?
     @State private var isShowingDeleteConfirmation = false
     @State private var isShowingClearAllConfirmation = false
     @State private var deletionError: String?
     @State private var isShowingDeletionError = false
 
-    private var isUnlocked: Bool { privateChatAccess?.isUnlocked == true }
-    private var accessibleHistories: [ChatHistory] {
-        PrivateChatVisibility.visibleHistories(from: histories, folders: folders, isUnlocked: isUnlocked)
-    }
-    private var accessibleBots: [BotModel] {
-        bots.filter { PrivateChatVisibility.canAccess(botID: $0.id, folders: folders, isUnlocked: isUnlocked) }
-    }
-
     var body: some View {
-        let rows = CacheRow.makeRows(bots: accessibleBots, histories: accessibleHistories)
-        let totalBytes = rows.reduce(0) { $0 + $1.byteCount }
+        let visible = usage.visible
+        let rows = CacheRow.makeRows(bots: visible.bots, histories: visible.histories)
+        let totalBytes = rows.first?.totalBytes ?? 0
         let totalMessages = rows.reduce(0) { $0 + $1.messageCount }
 
         List {
@@ -39,7 +29,7 @@ struct CacheView: View {
                         CacheDistributionView(rows: rows)
                         Divider()
                         UsageMetricPair(
-                            firstTitle: "Saved chats", firstValue: accessibleHistories.count.formatted(),
+                            firstTitle: "Saved chats", firstValue: visible.histories.count.formatted(),
                             secondTitle: "Messages", secondValue: totalMessages.formatted()
                         )
                     }
@@ -105,12 +95,12 @@ struct CacheView: View {
             Text("This permanently removes saved histories for \(rowPendingDeletion?.title ?? "this character"). The character itself is kept.")
         }
         .alert("Delete visible saved chats?", isPresented: $isShowingClearAllConfirmation) {
-            Button("Delete All", role: .destructive, action: deleteAllHistories)
+            Button("Delete All", role: .destructive) { deleteHistories(usage.visibleHistories) }
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("This permanently removes the saved chats currently visible here. Locked private chats are kept.")
         }
-        .onChange(of: isUnlocked) { _, unlocked in
+        .onChange(of: usage.isUnlocked) { _, unlocked in
             if !unlocked {
                 rowPendingDeletion = nil
                 isShowingDeleteConfirmation = false
@@ -123,26 +113,14 @@ struct CacheView: View {
     }
 
     private func deleteSelectedHistories() {
-        guard let rowPendingDeletion,
-              PrivateChatVisibility.canAccess(botID: rowPendingDeletion.id, folders: folders, isUnlocked: isUnlocked) else { return }
-        for history in rowPendingDeletion.histories {
-            ChatHistoryPersistence.delete(history, context: modelContext)
-        }
-        do {
-            try modelContext.save()
-        } catch {
-            modelContext.rollback()
-            deletionError = error.localizedDescription
-            isShowingDeletionError = true
-        }
-        self.rowPendingDeletion = nil
+        defer { rowPendingDeletion = nil }
+        guard let rowPendingDeletion, usage.canAccess(botID: rowPendingDeletion.id) else { return }
+        deleteHistories(rowPendingDeletion.histories)
     }
 
-    private func deleteAllHistories() {
+    private func deleteHistories(_ histories: [ChatHistory]) {
         do {
-            for history in accessibleHistories {
-                ChatHistoryPersistence.delete(history, context: modelContext)
-            }
+            try ChatHistoryPersistence.delete(histories, context: modelContext)
             try modelContext.save()
         } catch {
             modelContext.rollback()

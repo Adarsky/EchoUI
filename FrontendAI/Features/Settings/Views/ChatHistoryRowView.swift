@@ -6,17 +6,14 @@ struct ChatHistoryRowView: View {
     let depth: Int
     let directBranchCount: Int
     let isExpanded: Bool
-    let onSelect: () -> Void
+    let onSelect: (() -> Void)?
     let onToggleExpansion: () -> Void
     let onDelete: () -> Void
+    var onEdit: () -> Void = {}
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let messages = history.messages.sorted { $0.index < $1.index }
-        let title = conversationTitle(in: messages)
-        let date = messages.last?.timestamp ?? history.date
-
         HStack(alignment: .top, spacing: 8) {
             if depth > 0 {
                 Image(systemName: "arrow.turn.down.right")
@@ -26,36 +23,18 @@ struct ChatHistoryRowView: View {
                     .accessibilityHidden(true)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Button(action: onSelect) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if dynamicTypeSize.isAccessibilitySize {
-                            Text(title)
-                                .font(.headline)
-                                .lineLimit(2)
-                            timestamp(date)
-                        } else {
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(title)
-                                    .font(.headline)
-                                    .lineLimit(1)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                timestamp(date)
-                            }
-                        }
+            if let cover = history.storyCover, !dynamicTypeSize.isAccessibilitySize {
+                StoryCover(data: cover, height: 46)
+            }
 
-                        Text(messagePreview(messages.last))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-                    .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 6) {
+                if let onSelect {
+                    Button(action: onSelect) { preview }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens this conversation")
+                } else {
+                    preview
                 }
-                .buttonStyle(.plain)
-                .accessibilityHint("Opens this conversation")
 
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) {
@@ -72,9 +51,36 @@ struct ChatHistoryRowView: View {
         .padding(.leading, CGFloat(min(depth, 3)) * 12)
         .padding(.vertical, 6)
         .contextMenu {
+            Button("Edit Story", systemImage: "pencil", action: onEdit)
             Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
         }
         .accessibilityAction(named: Text("Delete"), onDelete)
+    }
+
+    private var preview: some View {
+        let messages = history.messages
+        let last = messages.max { $0.index < $1.index }
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+
+        return VStack(alignment: .leading, spacing: 6) {
+            layout {
+                Text(ChatMarkdownPreview.render(history.displayTitle, fallback: "Conversation"))
+                    .font(.body.weight(.medium))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                timestamp(last?.timestamp ?? history.date)
+            }
+            Text(messagePreview(last))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .multilineTextAlignment(.leading)
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private var messageCount: some View {
@@ -122,22 +128,9 @@ struct ChatHistoryRowView: View {
         return date.formatted(.dateTime.year().month(.abbreviated).day())
     }
 
-    private func conversationTitle(in messages: [ChatMessageEntity]) -> String {
-        guard let first = messages.first(where: { $0.isUser }) ?? messages.first else {
-            return "Empty conversation"
-        }
-        let title = singleLine(first.displayText)
-        return title.isEmpty ? "Conversation" : title
-    }
-
-    private func messagePreview(_ message: ChatMessageEntity?) -> String {
+    private func messagePreview(_ message: ChatMessageEntity?) -> AttributedString {
         guard let message else { return "No messages yet" }
-        let text = singleLine(message.displayText)
-        guard !text.isEmpty else { return "No message text" }
-        return "\(message.isUser ? "You" : botName): \(text)"
-    }
-
-    private func singleLine(_ text: String) -> String {
-        text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let author = message.isUser ? "You" : botName
+        return AttributedString("\(author): ") + ChatMarkdownPreview.render(message.displayText, fallback: "No message text")
     }
 }

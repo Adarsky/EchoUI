@@ -7,9 +7,9 @@ struct ChatListRow: View {
     let date: String
     let isPinned: Bool
     let draft: String?
+    let isGenerating: Bool
     let avatarImage: Image
     let avatarBackground: Color?
-    let subtitleUsesMarkdown: Bool
 
     init(
         title: String,
@@ -17,18 +17,18 @@ struct ChatListRow: View {
         date: String,
         isPinned: Bool,
         draft: String? = nil,
+        isGenerating: Bool = false,
         avatarImage: Image,
-        avatarBackground: Color? = nil,
-        subtitleUsesMarkdown: Bool = true
+        avatarBackground: Color? = nil
     ) {
         self.title = title
         self.subtitle = subtitle
         self.date = date
         self.isPinned = isPinned
         self.draft = draft
+        self.isGenerating = isGenerating
         self.avatarImage = avatarImage
         self.avatarBackground = avatarBackground
-        self.subtitleUsesMarkdown = subtitleUsesMarkdown
     }
 
     var body: some View {
@@ -43,13 +43,24 @@ struct ChatListRow: View {
                         .font(.headline)
                         .lineLimit(1)
                 }
-                if let displayedDraft {
+                if isGenerating {
+                    TypingIndicator(compact: true)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color(.tertiarySystemFill), in: Capsule())
+                        .overlay(alignment: .bottomLeading) {
+                            Circle().fill(Color(.tertiarySystemFill))
+                                .frame(width: 6, height: 6)
+                                .offset(x: -1, y: 1)
+                                .accessibilityHidden(true)
+                        }
+                } else if let displayedDraft {
                     Text("Draft: \(displayedDraft)")
                         .font(.subheadline)
                         .foregroundStyle(.orange)
                         .lineLimit(2)
                 } else {
-                    Text(displayedSubtitle)
+                    Text(ChatMarkdownPreview.render(subtitle))
                         .font(.subheadline)
                         .foregroundColor(.gray)
                         .lineLimit(2)
@@ -91,18 +102,6 @@ struct ChatListRow: View {
         }
     }
 
-    private var displayedSubtitle: AttributedString {
-        subtitleUsesMarkdown
-            ? renderedChatListSubtitle(from: singleLineSubtitle)
-            : AttributedString(singleLineSubtitle)
-    }
-
-    private var singleLineSubtitle: String {
-        subtitle
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-    }
-
     private var displayedDraft: String? {
         guard let draft,
               !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -113,15 +112,6 @@ struct ChatListRow: View {
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
     }
-}
-
-private func renderedChatListSubtitle(from text: String) -> AttributedString {
-    let options = AttributedString.MarkdownParsingOptions(
-        interpretedSyntax: .inlineOnlyPreservingWhitespace,
-        failurePolicy: .returnPartiallyParsedIfPossible
-    )
-
-    return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
 }
 
 #Preview("Chat Row") {

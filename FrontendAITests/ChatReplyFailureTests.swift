@@ -73,15 +73,7 @@ struct ChatReplyFailureTests {
         #expect(message.hasPersistableVariant)
 
         let values = message.persistenceValues(includeVariants: true)
-        let restored = ChatMessageModel(
-            content: values?.text ?? "",
-            isUser: false,
-            variants: values?.variants,
-            currentIndex: values?.currentVariantIndex ?? 0,
-            restorePersistedFailures: true,
-            messageFormatVersion: values?.messageFormatVersion,
-            variantFailureData: values?.variantFailureData
-        )
+        let restored = restoreAssistant(from: values)
 
         #expect(values != nil)
         #expect(restored.content.isEmpty)
@@ -101,15 +93,7 @@ struct ChatReplyFailureTests {
         message.setFailure(failure)
 
         let values = message.persistenceValues(includeVariants: true)
-        let restored = ChatMessageModel(
-            content: values?.text ?? "",
-            isUser: false,
-            variants: values?.variants,
-            currentIndex: values?.currentVariantIndex ?? 0,
-            restorePersistedFailures: true,
-            messageFormatVersion: values?.messageFormatVersion,
-            variantFailureData: values?.variantFailureData
-        )
+        let restored = restoreAssistant(from: values)
 
         #expect(message.contentForConversation == "A complete reply")
         #expect(values?.variants?.count == 2)
@@ -138,15 +122,7 @@ struct ChatReplyFailureTests {
         message.setStreaming(false)
 
         let values = message.persistenceValues(includeVariants: true)
-        let restored = ChatMessageModel(
-            content: values?.text ?? "",
-            isUser: false,
-            variants: values?.variants,
-            currentIndex: values?.currentVariantIndex ?? 0,
-            restorePersistedFailures: true,
-            messageFormatVersion: values?.messageFormatVersion,
-            variantFailureData: values?.variantFailureData
-        )
+        let restored = restoreAssistant(from: values)
 
         #expect(message.allVariants.count == 3)
         #expect(message.currentIndex == 2)
@@ -210,4 +186,17 @@ struct ChatReplyFailureTests {
         #expect(!message.hasPersistableVariant)
     }
 
+}
+
+@MainActor
+func restoreAssistant(from snapshot: ChatMessagePersistenceValues?) -> ChatMessageModel {
+    ChatMessageModel(
+        content: snapshot?.text ?? "",
+        isUser: false,
+        variants: snapshot?.variants,
+        currentIndex: snapshot?.currentVariantIndex ?? 0,
+        restorePersistedFailures: true,
+        messageFormatVersion: snapshot?.messageFormatVersion,
+        variantFailureData: snapshot?.variantFailureData
+    )
 }

@@ -4,22 +4,19 @@ import SwiftUI
 
 struct CharacterEditorView: View {
     let bot: BotModel?
-    let onCreate: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @State private var draft: CharacterDraft
+    @State private var editingScenario: StoryScenario?
     @State private var selectedPhoto: PhotosPickerItem?
-    @State private var pendingAvatarImage: AvatarEditorDraftImage?
-    @State private var isLoadingPhoto = false
     @State private var errorTitle = ""
     @State private var errorMessage = ""
     @State private var showsError = false
     @FocusState private var focusedField: CharacterEditorField?
 
-    init(bot: BotModel? = nil, onCreate: (() -> Void)? = nil) {
+    init(bot: BotModel? = nil) {
         self.bot = bot
-        self.onCreate = onCreate
         _draft = State(initialValue: CharacterDraft(bot: bot))
     }
 
@@ -32,7 +29,7 @@ struct CharacterEditorView: View {
     }
 
     private var canSave: Bool {
-        validationMessage == nil && hasChanges && !isLoadingPhoto && selectedPhoto == nil
+        validationMessage == nil && hasChanges && selectedPhoto == nil
     }
 
     var body: some View {
@@ -43,7 +40,7 @@ struct CharacterEditorView: View {
                     avatarData: draft.avatarData,
                     avatarSystemName: bot?.avatarSystemName ?? "person.crop.circle.fill",
                     requiresPhoto: bot == nil,
-                    isLoading: isLoadingPhoto
+                    isLoading: selectedPhoto != nil
                 )
                 .listRowBackground(Color.clear)
             }
@@ -79,6 +76,17 @@ struct CharacterEditorView: View {
                 field: .description,
                 prefersExpandedEditor: true
             )
+
+            ScenarioEditor(scenarios: $draft.scenarios, editing: $editingScenario)
+        }
+        .sheet(item: $editingScenario) { scenario in
+            ScenarioForm(draft: scenario) { updated in
+                if let index = draft.scenarios.firstIndex(where: { $0.id == updated.id }) {
+                    draft.scenarios[index] = updated
+                } else {
+                    draft.scenarios.append(updated)
+                }
+            }
         }
         .navigationTitle(bot == nil ? "New Character" : "Edit Character")
         .navigationBarTitleDisplayMode(.inline)
@@ -103,16 +111,7 @@ struct CharacterEditorView: View {
                 draft.name = clampedName
             }
         }
-        .task(id: selectedPhoto) {
-            await loadPhoto()
-        }
-        .sheet(item: $pendingAvatarImage, onDismiss: cancelPhotoEditing) { image in
-            AvatarImageEditorView(
-                image: image.image,
-                onCancel: cancelPhotoEditing,
-                onApply: applyPhoto
-            )
-        }
+        .modifier(AvatarPhotoEditor(selection: $selectedPhoto, data: $draft.avatarData, dismissKeyboard: dismissKeyboard))
         .alert(errorTitle, isPresented: $showsError) { } message: {
             Text(errorMessage)
         }
@@ -122,52 +121,12 @@ struct CharacterEditorView: View {
         focusedField = nil
     }
 
-    private func loadPhoto() async {
-        guard let selectedPhoto else { return }
-        isLoadingPhoto = true
-        defer { isLoadingPhoto = false }
-
-        do {
-            let data = try await selectedPhoto.loadTransferable(type: Data.self)
-            try Task.checkCancellation()
-            guard let data, let image = UIImage(data: data) else {
-                showError(title: "Couldn’t Load Photo", message: "Choose another photo and try again.")
-                self.selectedPhoto = nil
-                return
-            }
-            focusedField = nil
-            pendingAvatarImage = AvatarEditorDraftImage(image: image)
-        } catch {
-            guard !Task.isCancelled else { return }
-            showError(title: "Couldn’t Load Photo", message: "Choose another photo and try again.")
-            self.selectedPhoto = nil
-        }
-    }
-
-    private func cancelPhotoEditing() {
-        pendingAvatarImage = nil
-        selectedPhoto = nil
-    }
-
-    private func applyPhoto(_ image: UIImage) {
-        guard let data = image.jpegData(compressionQuality: 0.9) else {
-            cancelPhotoEditing()
-            showError(title: "Couldn’t Use Photo", message: "Choose another photo and try again.")
-            return
-        }
-        draft.avatarData = data
-        cancelPhotoEditing()
-    }
-
     private func save() {
         guard canSave else { return }
         focusedField = nil
         do {
             try draft.save(in: modelContext, editing: bot)
             dismiss()
-            if bot == nil {
-                onCreate?()
-            }
         } catch {
             showError(
                 title: "Couldn’t Save Character",
@@ -181,4 +140,28 @@ struct CharacterEditorView: View {
         errorMessage = message
         showsError = true
     }
+}
+
+#Preview {
+    NavigationStack {
+        CharacterEditorView()
+    }
+    .modelContainer(for: BotModel.self, inMemory: true)
+}
+
+#Preview("Edit Character") {
+    NavigationStack {
+        CharacterEditorView(
+            bot: BotModel(
+                name: "Luna",
+                subtitle: "A thoughtful creative partner who turns ideas into clear next steps.",
+                date: "Sep 7, 2026",
+                avatarSystemName: "sparkles",
+                iconColorName: "purple",
+                isPinned: false,
+                greeting: "Hi! What would you like to create today?"
+            )
+        )
+    }
+    .modelContainer(for: BotModel.self, inMemory: true)
 }

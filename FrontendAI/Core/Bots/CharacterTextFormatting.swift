@@ -2,12 +2,16 @@ import Foundation
 
 enum CharacterTextFormatting {
     static func normalized(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "/n/n", with: "\n\n")
-            .replacingOccurrences(of: "/n", with: "\n")
+        let normalized = text
             .replacingOccurrences(of: "\\n", with: "\n")
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+        guard normalized.contains("/n") else { return normalized }
+        // Legacy imports used "First/nSecond". Restrict this shorthand to whole words
+        // so paths such as /news or https://example.com/nThird remain literal.
+        return normalized.replacing(#/(?:^|\s)\p{L}+(?:(?:/n)+\p{Lu}\p{L}*)+(?=\s|$)/#) {
+            $0.output.replacing("/n", with: "\n")
+        }
     }
 
     static func markdownPreservingLineBreaks(_ text: String) -> String {

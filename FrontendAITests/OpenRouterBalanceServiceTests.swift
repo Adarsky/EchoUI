@@ -17,6 +17,14 @@ struct OpenRouterBalanceServiceTests {
     }
 
     @Test
+    func booleansAreNotCreditAmounts() throws {
+        let snapshot = try decode(#"{"total_credits":true,"total_usage":0}"#)
+        #expect(snapshot.totalCredits == nil)
+        #expect(snapshot.totalUsage == 0)
+        #expect(snapshot.balance == nil)
+    }
+
+    @Test
     func creditsAloneCannotEstablishRemainingBalance() throws {
         let partial = try decode(#"{"total_credits":27}"#)
         #expect(partial.totalCredits == 27)

@@ -123,33 +123,11 @@ final class ChatThemeWallpaperUITests: XCTestCase {
 
         reopenTheme()
         revealRow("None")
-        let delete = app.buttons["Delete Theme"]
-        if !delete.isHittable { app.navigationBars["Edit Theme"].buttons["More"].tap() }
+        let delete = app.buttons["themeEditor.delete"]
+        for _ in 0..<4 where !delete.isHittable { app.swipeUp() }
+        XCTAssertTrue(delete.isHittable)
         delete.tap()
         app.alerts.buttons["Delete Theme"].tap()
         XCTAssertTrue(theme.waitForNonExistence(timeout: 5))
-    }
-
-    @MainActor
-    private func selectPhoto(at index: Int, in app: XCUIApplication) {
-        // The system grid's image identifier is the same in every picker language.
-        let photos = app.images.matching(identifier: "PXGGridLayout-Info")
-        XCTAssertTrue(photos.element(boundBy: 1).waitForExistence(timeout: 10), "Expected two sample photos in the simulator picker.")
-        // The remote Photos service can report every thumbnail as non-hittable while
-        // the grid is onscreen. Tap the center of a tile clear of either toolbar.
-        let screen = app.frame
-        let viewport = screen.insetBy(dx: 0, dy: 100)
-        let visible = photos.allElementsBoundByIndex.map(\.frame).filter {
-            $0.width > 0 && viewport.contains(CGPoint(x: $0.midX, y: $0.midY))
-        }
-        guard visible.count > index else {
-            XCTFail("The simulator picker has too few visible sample photos.")
-            return
-        }
-        // The oldest visible photos are the simulator's stock samples.
-        let frame = visible[visible.count - 1 - index]
-        app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: frame.midX - screen.minX, dy: frame.midY - screen.minY))
-            .tap()
     }
 }

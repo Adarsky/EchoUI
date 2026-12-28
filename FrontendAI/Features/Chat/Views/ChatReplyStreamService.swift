@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 
 private final class StreamChunkCoalescer: @unchecked Sendable {
     private let lock = NSLock()
@@ -112,7 +113,8 @@ enum ChatReplyStreamService {
     static func makeEventStream(
         payload: [ChatPayloadMessage],
         config: ServerConfig,
-        chunkFlushIntervalMs: Double
+        chunkFlushIntervalMs: Double,
+        mediaContainer: ModelContainer? = nil
     ) -> ChatReplyEventStream {
         let coalescer = StreamChunkCoalescer(
             minInterval: chunkFlushIntervalMs / 1000.0,
@@ -124,8 +126,17 @@ enum ChatReplyStreamService {
             let requestTask = Task {
                 do {
                     try Task.checkCancellation()
+                    let prepared: [ChatPayloadMessage]
+                    if payload.contains(where: { !$0.references.isEmpty }) {
+                        guard let mediaContainer else { throw AttachmentError.unavailable }
+                        prepared = try await ChatMediaReader(modelContainer: mediaContainer)
+                            .prepare(payload, support: config.attachmentSupport, scope: config.attachmentScope)
+                    } else {
+                        prepared = payload
+                    }
+                    try Task.checkCancellation()
                     _ = try await APIService.sendMessage(
-                        messages: payload,
+                        messages: prepared,
                         config: config,
                         onStream: { chunk in
                             if let batchedChunk = coalescer.append(chunk) {
@@ -180,6 +191,9 @@ enum ChatReplyStreamService {
     }
 
     static func userFacingFailure(from error: Error) -> ChatReplyFailure {
+        if let fileError = error as? AttachmentError {
+            return ChatReplyFailure(kind: .requestRejected, message: fileError.localizedDescription)
+        }
         if let streamError = error as? APIStreamError {
             let kind: ChatReplyFailure.Kind
             switch streamError {

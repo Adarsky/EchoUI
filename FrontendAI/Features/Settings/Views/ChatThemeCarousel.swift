@@ -6,6 +6,7 @@ struct ChatThemeCarousel: View {
     let charactersByPreset: [UUID: [BotModel]]
     let onSelect: (ChatAppearancePreset) -> Void
     let onCreate: () -> Void
+    let onDelete: (ChatAppearancePreset) -> Void
     @ScaledMetric(relativeTo: .caption) private var cardWidth: CGFloat = 100
 
     var body: some View {
@@ -25,6 +26,7 @@ struct ChatThemeCarousel: View {
                         .frame(width: min(cardWidth, 180))
                         .id(preset.id)
                         .accessibilityIdentifier("appearance.theme.\(preset.id.uuidString)")
+                        .modifier(ChatThemeMenu(apply: { onSelect(preset) }, delete: { onDelete(preset) }))
                     }
                     Button(action: onCreate) {
                         VStack(alignment: .leading, spacing: 6) {

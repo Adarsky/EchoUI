@@ -16,7 +16,7 @@ actor ChatHistoryCache {
         } else {
             lastRead = nil
             let reader = ChatHistoryReader(modelContainer: container)
-            guard let loaded = try await reader.load(botID: botID, preferredID: nil,
+            guard let loaded = try await reader.load(botID: botID, preferredID: selection?.id,
                                                      rememberedIdentifier: rememberedIdentifier, greeting: greeting)
             else { return nil }
             try Task.checkCancellation()
@@ -28,6 +28,7 @@ actor ChatHistoryCache {
             try Task.checkCancellation()
             return ChatMessageModel(restoring: $0)
         }
-        return ChatHistorySnapshot(id: snapshot.id, date: snapshot.date, messages: messages)
+        return ChatHistorySnapshot(id: snapshot.id, historyID: snapshot.historyID,
+                                   date: snapshot.date, messages: messages)
     }
 }

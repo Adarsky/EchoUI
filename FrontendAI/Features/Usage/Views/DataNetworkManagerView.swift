@@ -2,28 +2,17 @@ import SwiftUI
 import SwiftData
 
 struct DataNetworkManagerView: View {
-    @Environment(PrivateChatAccess.self) private var privateChatAccess: PrivateChatAccess?
-    @Query private var folders: [ChatFolder]
-    @Query private var bots: [BotModel]
-    @Query private var histories: [ChatHistory]
+    private var usage = UsageQuery()
     @State private var selectedPeriod: DataUsagePeriod = .month
 
-    private var isUnlocked: Bool { privateChatAccess?.isUnlocked == true }
-    private var accessibleHistories: [ChatHistory] {
-        PrivateChatVisibility.visibleHistories(from: histories, folders: folders, isUnlocked: isUnlocked)
-    }
-    private var accessibleBots: [BotModel] {
-        bots.filter { PrivateChatVisibility.canAccess(botID: $0.id, folders: folders, isUnlocked: isUnlocked) }
-    }
-
     var body: some View {
+        let visible = usage.visible
         let now = Date.now
         let interval = selectedPeriod.interval(containing: now)
-        let points = DataUsagePoint.makePoints(bots: accessibleBots, histories: accessibleHistories)
-            .filter { $0.date >= interval.start && $0.date < interval.end && $0.date <= now }
+        let points = DataUsagePoint.makePoints(bots: visible.bots, histories: visible.histories, in: interval.start...now)
         let buckets = selectedPeriod.buckets(for: points, now: now)
         let rows = DataUsageCharacterRow.makeRows(from: points)
-        let totalBytes = points.reduce(0) { $0 + $1.byteCount }
+        let totalBytes = rows.first?.totalBytes ?? 0
         let sentBytes = points.reduce(0) { $0 + ($1.isUser ? $1.byteCount : 0) }
 
         List {

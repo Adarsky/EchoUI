@@ -28,12 +28,12 @@ struct APIServerOrganizationTests {
 
         let groups = APIServerOrganization.groups(from: [first, custom, second])
 
-        #expect(groups.map(\.title) == ["Official OpenRouter", "OpenRouter · https://gateway.example.com"])
+        #expect(groups.map(\.title) == ["Official OpenRouter", "Other APIs"])
         let officialGroup = try #require(groups.first)
         #expect(officialGroup.servers.map(\.name) == ["Server 2", "Server 1"])
     }
 
-    @Test func customEndpointGroupTitlesDistinguishPortsAndPaths() {
+    @Test func customEndpointsShareASectionButKeepTheirPortsAndPaths() {
         let portServer = APIServer(
             name: "Port",
             baseURL: "https://gateway.example.com:8443",
@@ -47,10 +47,10 @@ struct APIServerOrganizationTests {
             type: .openrouter
         )
 
-        let titles = APIServerOrganization.groups(from: [portServer, pathServer]).map(\.title)
-
-        #expect(titles.contains("OpenRouter · https://gateway.example.com:8443"))
-        #expect(titles.contains("OpenRouter · https://gateway.example.com/team-a"))
+        let groups = APIServerOrganization.groups(from: [portServer, pathServer])
+        #expect(groups.map(\.title) == ["Other APIs"])
+        #expect(Set(groups.flatMap(\.servers).map(\.endpointIdentity.address)) ==
+                ["gateway.example.com:8443", "gateway.example.com/team-a"])
     }
 
     @Test func groupingPreservesCaseSensitiveEndpointPaths() {
@@ -69,8 +69,25 @@ struct APIServerOrganizationTests {
 
         let groups = APIServerOrganization.groups(from: [uppercasePath, lowercasePath])
 
-        #expect(groups.count == 2)
-        #expect(Set(groups.map(\.title)).count == 2)
+        #expect(groups.count == 1)
+        #expect(Set(groups.flatMap(\.servers).map(\.endpointIdentity.address)).count == 2)
+    }
+
+    @Test func localAndOfficialEndpointsUseTheHostInsteadOfTheProtocol() {
+        let local = APIServer(name: "Studio", baseURL: "https://192.168.0.12:13576/v1", selectedModel: "local", type: .openai)
+        let lan = APIServer(name: "Home", baseURL: "https://studio.local", selectedModel: "local", type: .openrouter)
+        let official = APIServer(name: "OpenAI", baseURL: "https://API.OpenAI.com/v1", selectedModel: "text", type: .openai)
+        let cloud = APIServer(name: "Cloud", baseURL: "https://api.openai.com.example.net", selectedModel: "text", type: .openai)
+        let servers = [local, lan, official, cloud]
+        #expect(APIServerOrganization.groups(from: servers).map(\.title) == ["Official OpenAI", "Self-hosted", "Other APIs"])
+        #expect(APIServerOrganization.peers(of: local, in: servers).map(\.name) == ["Home", "Studio"])
+        #expect(local.endpointIdentity.address == "192.168.0.12:13576")
+        #expect(official.endpointIdentity.kind == .openAI)
+        #expect(cloud.endpointIdentity.kind == .other)
+        #expect(APIEndpointIdentity(type: .openai, baseURL: "https://[::1]:8080/v1").address == "[::1]:8080")
+        #expect(APIEndpointIdentity(type: .openai, baseURL: "http://localhost:9000").kind == .selfHosted)
+        let hidden = APIEndpointIdentity(type: .openai, baseURL: "https://u:pass@studio.lan:123/abc?t=secret#fragment")
+        #expect(hidden.address == "studio.lan:123/abc")
     }
 
     @Test func pinnedServersAreSeparatedAndManuallyOrdered() {

@@ -1,5 +1,18 @@
 import SwiftUI
 
+struct ChatJump: Equatable {
+    let id = UUID()
+    let messageID: UUID
+
+    static func target(_ destination: StoryDestination?, in messages: [ChatMessageModel]) -> Self? {
+        guard let id = destination?.messageID, let message = messages.first(where: { $0.id == id }) else { return nil }
+        if !message.isStreaming, let index = destination?.variant, (0..<message.variantCount).contains(index) {
+            message.currentIndex = index
+        }
+        return Self(messageID: id)
+    }
+}
+
 struct ChatScreenModel {
     let messages: [ChatMessageModel]
     let botName: String
@@ -8,12 +21,13 @@ struct ChatScreenModel {
     var completedResponseCount = 0
     var historyID: UUID?
     var branch: ChatBranchMarker?
+    var jump: ChatJump?
 
     struct Composer {
         let isGenerating: Bool
         let isThinking: Bool
-        let sendButtonStyle: ChatInputBarSendButtonStyle
         let placeholder: String
+        var attachments: ChatAttachmentDraft?
     }
 }
 
@@ -33,6 +47,8 @@ struct ChatScreenActions {
         let edit: (UUID) -> Void
         let delete: (Set<UUID>) -> Bool
         let branch: (UUID) -> Void
+        var bookmark: ((ChatMessageModel) -> Void)?
+        var isBookmarked: (UUID) -> Bool = { _ in false }
     }
 
     struct Composer {

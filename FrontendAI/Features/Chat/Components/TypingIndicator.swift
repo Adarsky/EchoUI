@@ -1,51 +1,37 @@
 import SwiftUI
 
+/// A fixed layout slot keeps the reply and the scroll anchor still while the dots move.
 struct TypingIndicator: View {
-    var startedAt: Date? = nil
+    var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        ThinkingStatusTimeline(startedAt: startedAt) { phrase in
-            HStack(spacing: 8) {
-                dot
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Generating response")
-                    .accessibilityValue(phrase ?? "")
-                    .accessibilityIdentifier("chat.typing")
-
-                if let phrase {
-                    Text(phrase)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
+        let moving = !reduceMotion && scenePhase == .active
+        let diameter: CGFloat = compact ? 6 : 8
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            let gap: CGFloat = compact ? 3.5 : 4
+            Canvas { canvas, size in
+                for index in 0..<3 {
+                    let phase = (time - Double(index) * 0.16) * 2 * .pi / 1.24
+                    let pulse = moving ? (cos(phase) + 1) / 2 : 0.7
+                    let radius = diameter * (0.78 + 0.22 * pulse) / 2
+                    let centerX = diameter / 2 + CGFloat(index) * (diameter + gap)
+                    let centerY = size.height / 2 + (moving ? (0.5 - pulse) * 2.8 : 0)
+                    let bounds = CGRect(x: centerX - radius, y: centerY - radius, width: radius * 2, height: radius * 2)
+                    canvas.fill(Path(ellipseIn: bounds), with: .color(.secondary.opacity(0.48 + 0.52 * pulse)))
                 }
             }
+            .frame(width: 3 * diameter + 2 * gap, height: diameter + 5)
         }
-    }
-
-    private var dot: some View {
-        ZStack {
-            if !reduceMotion && scenePhase == .active {
-                // SwiftUI owns the loop's lifetime; no retained launch state can prevent a restart.
-                PhaseAnimator([0.5, 1.0]) { phase in
-                    Circle()
-                        .fill(.gray.opacity(0.6))
-                        .scaleEffect(phase)
-                        .opacity(phase)
-                } animation: { _ in
-                    .easeInOut(duration: 0.6)
-                }
-            } else {
-                Circle()
-                    .fill(.gray.opacity(0.6))
-            }
-        }
-        .frame(width: 12, height: 12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Generating response")
+        .accessibilityIdentifier(compact ? "chat.list.typing" : "chat.typing")
     }
 }
 
-#Preview("Pulsing") {
+#Preview("Typing") {
     TypingIndicator()
         .padding()
 }

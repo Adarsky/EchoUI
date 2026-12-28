@@ -37,13 +37,13 @@ struct ChatAvatarGlass: ViewModifier {
     private func glass(around avatar: Content, diameter: CGFloat) -> some View {
         let animates = !reduceMotion && scenePhase == .active
         let side = Self.canvasDiameter(for: diameter)
-        return Color.clear
-            .keyframeAnimator(initialValue: 0.0, repeating: animates) { base, phase in
+        return avatar
+            .keyframeAnimator(initialValue: 0.0, repeating: animates) { photo, phase in
                 let shape = ChatAvatarGlassShape(progress: animates ? phase : 0.5)
-                base.glassEffect(.regular.interactive(), in: shape)
+                Color.clear.glassEffect(.regular.interactive(), in: shape)
                     .overlay {
                         if hasPhoto && animates {
-                            ChatAvatarFeather(shape: shape, photoDiameter: diameter) { avatar }
+                            ChatAvatarFeather(shape: shape, photoDiameter: diameter) { photo }
                         }
                     }
             } keyframes: { _ in

@@ -3,26 +3,43 @@ import SwiftUI
 struct CharacterModelPickerView: View {
     @Binding var selectedModelOverride: String?
 
-    let defaultModel: String
-    let availableModels: [String]
+    let server: APIServer
+    let catalog: CharacterModelCatalog
+    var compactChatModel: String?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var searchText = ""
+    @State private var manualRefresh: Task<Void, Never>?
+
+    private struct Source: Equatable {
+        let serverID: UUID
+        let type: APIType
+        let baseURL: String
+        let tls: TLSPolicy
+        let active: Bool
+    }
 
     var body: some View {
+        let source = Source(serverID: server.uuid, type: server.type, baseURL: server.baseURL,
+                            tls: server.tlsPolicy, active: scenePhase == .active)
+        let filteredModels = catalog.visibleIDs(query: normalizedSearchText, defaultModel: normalizedDefaultModel,
+                                                override: normalizedOverride)
         List {
             Section("Default") {
                 Button(action: useDefaultModel) {
                     modelRow(
                         title: normalizedDefaultModel.isEmpty ? "No server model selected" : normalizedDefaultModel,
-                        subtitle: "Follow the selected API server",
+                        subtitle: compactChatModel == nil ? "Follow the selected API server" : "Use the chat model",
                         isSelected: normalizedOverride == nil
                     )
                 }
                 .buttonStyle(.plain)
             }
 
-            if shouldOfferTypedModel {
+            if !normalizedSearchText.isEmpty && !filteredModels.contains(where: {
+                $0.caseInsensitiveCompare(normalizedSearchText) == .orderedSame
+            }) {
                 Section("Custom Model ID") {
                     Button(action: useTypedModel) {
                         modelRow(
@@ -35,7 +52,7 @@ struct CharacterModelPickerView: View {
                 }
             }
 
-            Section("Available Models") {
+            Section {
                 if filteredModels.isEmpty {
                     Text(emptyMessage)
                         .foregroundStyle(.secondary)
@@ -46,22 +63,53 @@ struct CharacterModelPickerView: View {
                         } label: {
                             modelRow(
                                 title: model,
-                                subtitle: model == normalizedDefaultModel ? "API server default" : nil,
+                                subtitle: model == normalizedDefaultModel
+                                    ? (compactChatModel == nil ? "API server default" : "Current chat model") : nil,
                                 isSelected: normalizedOverride == model
                             )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("character.model.\(model)")
                     }
+                }
+            } header: {
+                Text("Available Models")
+            } footer: {
+                if catalog.refreshFailed {
+                    Text("Could not refresh models. Pull down to try again or enter an exact model ID.")
                 }
             }
         }
-        .navigationTitle("Character Model")
+        .navigationTitle(compactChatModel == nil ? "Character Model" : "Summary Model")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "Search or enter a model ID")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if catalog.isRefreshing {
+                    ProgressView().accessibilityLabel("Refreshing models")
+                } else {
+                    Button("Refresh models", systemImage: "arrow.clockwise") {
+                        manualRefresh = Task { await catalog.refresh(server, automatic: false) }
+                    }
+                    .accessibilityIdentifier("character.model.refresh")
+                }
+            }
+        }
+        .refreshable { await catalog.refresh(server, automatic: false) }
+        .task(id: source) {
+            guard source.active, !Task.isCancelled else { return }
+            if !catalog.open(server) {
+                await catalog.refresh(server, automatic: true)
+            }
+        }
+        .onDisappear {
+            manualRefresh?.cancel()
+            catalog.reset()
+        }
     }
 
     private var normalizedDefaultModel: String {
-        defaultModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        (compactChatModel ?? server.selectedModel).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var normalizedOverride: String? {
@@ -74,22 +122,9 @@ struct CharacterModelPickerView: View {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var filteredModels: [String] {
-        guard !normalizedSearchText.isEmpty else { return availableModels }
-        return availableModels.filter { $0.localizedStandardContains(normalizedSearchText) }
-    }
-
-    private var shouldOfferTypedModel: Bool {
-        !normalizedSearchText.isEmpty &&
-            !availableModels.contains {
-                $0.caseInsensitiveCompare(normalizedSearchText) == .orderedSame
-            }
-    }
-
     private var emptyMessage: String {
-        if availableModels.isEmpty {
-            return "No cached model list is available. Enter an exact model ID above."
-        }
+        if catalog.isRefreshing { return "Loading models…" }
+        if catalog.models.isEmpty { return "No model list is available. Search or enter an exact model ID." }
         return "No matching models. You can use the exact model ID above."
     }
 
@@ -139,15 +174,13 @@ struct CharacterModelPickerView: View {
 }
 
 #Preview {
+    let models = ["anthropic/claude-sonnet-4", "google/gemini-2.5-pro", "openai/gpt-4o-mini"]
     NavigationStack {
         CharacterModelPickerView(
             selectedModelOverride: .constant(nil),
-            defaultModel: "openai/gpt-4o-mini",
-            availableModels: [
-                "anthropic/claude-sonnet-4",
-                "google/gemini-2.5-pro",
-                "openai/gpt-4o-mini"
-            ]
+            server: APIServer(name: "Preview", baseURL: "https://example.invalid",
+                              selectedModel: "openai/gpt-4o-mini", availableModels: models, type: .openrouter),
+            catalog: CharacterModelCatalog { _ in models.map { OpenRouterModel(id: $0) } }
         )
     }
 }

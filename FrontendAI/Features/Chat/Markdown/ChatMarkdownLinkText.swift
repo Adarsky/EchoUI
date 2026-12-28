@@ -2,7 +2,7 @@ import SwiftUI
 
 /// TextKit keeps streaming text selectable and provides native per-link menus.
 /// Unchanged text keeps its layout; opacity animations run in Core Animation.
-struct ChatMarkdownLinkText: UIViewRepresentable {
+struct ChatMarkdownLinkText: UIViewRepresentable, Equatable {
     let text: AttributedString
     let reveal: ChatTextRevealState
     @Environment(\.openURL) private var openURL
@@ -11,6 +11,10 @@ struct ChatMarkdownLinkText: UIViewRepresentable {
     @Environment(\.chatRevealSpoiler) private var revealSpoiler
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.reveal.spans == rhs.reveal.spans && lhs.reveal.text == rhs.reveal.text
+    }
 
     func makeUIView(context: Context) -> ChatMarkdownParagraphView {
         let paragraph = ChatMarkdownParagraphView()
@@ -33,7 +37,6 @@ struct ChatMarkdownLinkText: UIViewRepresentable {
         context.coordinator.openURL = openURL
         context.coordinator.clipboard = context.environment.chatClipboard
         view.didCopy = context.environment.chatClipboard.didCopy
-        view.updateReveal(reveal)
         let font = context.environment.font ?? .body
         let resolvedFont = font.resolve(in: context.environment.fontResolutionContext)
         let resolvedColor = textColor.resolve(in: context.environment)
@@ -54,14 +57,14 @@ struct ChatMarkdownLinkText: UIViewRepresentable {
         } else {
             paragraph.setRevealed(revealedSpoilers)
         }
+        // An unsupported equation expands to literal TeX instead of one attachment.
+        // Reveal ranges are in UTF-16 and must never be applied to a different string.
+        view.updateReveal(view.attributedText.length == reveal.text.utf16.count ? reveal : ChatTextRevealState())
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ChatMarkdownParagraphView, context: Context) -> CGSize? {
         // Horizontal code scrollers ask for an unconstrained width.
-        let proposedWidth = proposal.width ?? .infinity
-        let width = proposedWidth.isFinite && proposedWidth > 0
-            ? proposedWidth : max(1, ceil(uiView.textView.attributedText.size().width))
-        return uiView.textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        uiView.textSize(width: proposal.width)
     }
 
     func makeCoordinator() -> ChatMarkdownLinkCoordinator {

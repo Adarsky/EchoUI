@@ -24,6 +24,7 @@ struct SettingsPageView: View {
 
     @AppStorage("selectedServerUUID") private var selectedServerUUID: String = ""
     @AppStorage("openRouterBalancePingEnabled") private var openRouterBalancePingEnabled = true
+    @AppStorage("showSavedMoments") private var showSavedMoments = true
     @Query private var servers: [APIServer]
 
     var navName: String = "Settings"
@@ -53,6 +54,10 @@ struct SettingsPageView: View {
                     APIStatusSettingsView(selection: $apiStatusDisplayStyle)
                 } label: {
                     Label("Home API Status", systemImage: "network")
+                }
+                MarkdownInstructionsToggle()
+                Toggle(isOn: $showSavedMoments) {
+                    Label("Moments on Home", systemImage: "bookmark")
                 }
             }
 

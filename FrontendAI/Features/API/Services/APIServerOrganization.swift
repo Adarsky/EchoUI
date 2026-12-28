@@ -6,34 +6,17 @@ enum APIServerOrganization {
     }
 
     static func groups(from servers: [APIServer]) -> [APIServerGroup] {
-        let unpinnedServers = servers.filter { !$0.isPinned }
-        let groupedServers = Dictionary(grouping: unpinnedServers, by: groupID)
-
-        return groupedServers.compactMap { id, groupServers in
-            guard let representative = groupServers.first else { return nil }
-            return APIServerGroup(
-                id: id,
-                title: groupTitle(for: representative),
-                isOfficial: representative.type.requiresHTTPSForOfficialEndpoint(baseURL: representative.baseURL),
-                servers: manuallyOrdered(groupServers)
-            )
-        }
-        .sorted { lhs, rhs in
-            if lhs.isOfficial != rhs.isOfficial {
-                return lhs.isOfficial
-            }
-            let titleComparison = lhs.title.localizedStandardCompare(rhs.title)
-            if titleComparison != .orderedSame {
-                return titleComparison == .orderedAscending
-            }
-            return lhs.id < rhs.id
+        let grouped = Dictionary(grouping: servers.filter { !$0.isPinned }, by: \.endpointIdentity.kind)
+        return APIEndpointIdentity.Kind.allCases.compactMap { kind in
+            guard let members = grouped[kind] else { return nil }
+            return APIServerGroup(id: kind, servers: manuallyOrdered(members))
         }
     }
 
     static func peers(of server: APIServer, in servers: [APIServer]) -> [APIServer] {
         let matchingServers = servers.filter { candidate in
             candidate.isPinned == server.isPinned
-                && (server.isPinned || groupID(for: candidate) == groupID(for: server))
+                && (server.isPinned || candidate.endpointIdentity.kind == server.endpointIdentity.kind)
         }
         return manuallyOrdered(matchingServers)
     }
@@ -77,35 +60,6 @@ enum APIServerOrganization {
             candidate = cloneName(baseName: baseName, suffix: " Copy \(copyNumber)")
         }
         return candidate
-    }
-
-    static func groupID(for server: APIServer) -> String {
-        let normalizedBaseURL = server.type.normalizedBaseURL(server.baseURL)
-        guard var components = URLComponents(string: normalizedBaseURL),
-              components.host != nil else {
-            return "\(server.type.rawValue)|\(normalizedBaseURL)"
-        }
-
-        components.scheme = components.scheme?.lowercased()
-        components.host = components.host?.lowercased()
-        return "\(server.type.rawValue)|\(components.string ?? normalizedBaseURL)"
-    }
-
-    static func groupTitle(for server: APIServer) -> String {
-        if server.type.requiresHTTPSForOfficialEndpoint(baseURL: server.baseURL) {
-            return "Official \(server.type.displayName)"
-        }
-
-        let normalizedBaseURL = server.type.normalizedBaseURL(server.baseURL)
-        if let components = URLComponents(string: normalizedBaseURL),
-           let host = components.host,
-           !host.isEmpty {
-            let scheme = components.scheme.map { "\($0.lowercased())://" } ?? ""
-            let port = components.port.map { ":\($0)" } ?? ""
-            let path = components.path == "/" ? "" : components.path
-            return "\(server.type.displayName) · \(scheme)\(host)\(port)\(path)"
-        }
-        return "Custom \(server.type.displayName)"
     }
 
     private static func manuallyOrdered(_ servers: [APIServer]) -> [APIServer] {

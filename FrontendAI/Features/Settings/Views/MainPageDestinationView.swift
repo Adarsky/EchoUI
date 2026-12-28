@@ -19,12 +19,12 @@ struct MainPageDestinationView: View {
                 }
             case let .editCharacter(botID):
                 if let bot = bot(withID: botID) {
-                    EditBotView(bot: bot)
+                    CharacterEditorView(bot: bot)
                 } else {
                     missingCharacterView
                 }
             case .createCharacter:
-                CreateBotView()
+                CharacterEditorView()
             case .personas:
                 PersonasPageView()
             }

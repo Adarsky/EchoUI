@@ -18,13 +18,13 @@ struct TypingIndicatorStateTests {
 
     @Test
     @MainActor
-    func waitingResumesAfterThinkingUntilVisibleTextArrives() {
+    func waitingContinuesThroughThinkingUntilVisibleTextArrives() {
         let message = ChatMessageModel(content: "", isUser: false)
         message.setStreaming(true)
         message.appendChunk("<think>Checking the answer", to: message.currentIndex)
 
         #expect(message.isThinkingInProgress)
-        #expect(!message.isWaitingForResponse)
+        #expect(message.isWaitingForResponse)
 
         message.appendChunk("</think>\n ", to: message.currentIndex)
         #expect(!message.isThinkingInProgress)
@@ -151,15 +151,7 @@ struct TypingIndicatorStateTests {
         )
 
         let snapshot = message.persistenceValues(includeVariants: true)
-        let restored = ChatMessageModel(
-            content: snapshot?.text ?? "",
-            isUser: false,
-            variants: snapshot?.variants,
-            currentIndex: snapshot?.currentVariantIndex ?? 0,
-            restorePersistedFailures: true,
-            messageFormatVersion: snapshot?.messageFormatVersion,
-            variantFailureData: snapshot?.variantFailureData
-        )
+        let restored = restoreAssistant(from: snapshot)
 
         #expect(snapshot?.text == "Selected reply")
         #expect(snapshot?.variants == ["First reply", "Selected reply", "Last reply"])
@@ -181,15 +173,7 @@ struct TypingIndicatorStateTests {
         message.setStreaming(true)
 
         let snapshot = message.persistenceValues(includeVariants: true)
-        let restored = ChatMessageModel(
-            content: snapshot?.text ?? "",
-            isUser: false,
-            variants: snapshot?.variants,
-            currentIndex: snapshot?.currentVariantIndex ?? 0,
-            restorePersistedFailures: true,
-            messageFormatVersion: snapshot?.messageFormatVersion,
-            variantFailureData: snapshot?.variantFailureData
-        )
+        let restored = restoreAssistant(from: snapshot)
 
         #expect(snapshot?.variants?.count == 2)
         #expect(snapshot?.currentVariantIndex == 1)

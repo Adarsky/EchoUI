@@ -1,65 +1,52 @@
 import UIKit
 
-/// Public UIKit snapshotting is needed because the profile's List is UIKit-backed.
-/// No private backdrop filters or live full-screen effects are used.
+/// Snapshot only the strip behind the picker. The SwiftUI List is UIKit-backed.
 final class ThinkingEffortBackdropView: UIView {
-    var onCapture: () -> Void = { }
-    var onReady: () -> Void = { }
-
-    private let imageView = UIImageView()
-    private var capturedSize = CGSize.zero
+    private var capturedSize: CGSize?
     private var captureTask: Task<Void, Never>?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        imageView.contentMode = .scaleToFill
-        addSubview(imageView)
-    }
-
-    required init?(coder: NSCoder) { nil }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        imageView.frame = bounds
-        guard window != nil, bounds.width > 0, bounds.height > 0,
-              capturedSize != bounds.size else { return }
+        guard let window, bounds.width > 0, bounds.height > 0 else { return }
+        if let capturedSize {
+            // A second snapshot would include the slider. Keep the gradient
+            // backdrop alone if the window changes size during presentation.
+            if capturedSize != bounds.size { cancelCapture() }
+            return
+        }
         capturedSize = bounds.size
-        captureTask?.cancel()
+
+        // Read the previous committed frame during the very first layout.
+        // Waiting for screen updates here would capture the overlay itself.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(1.5, traitCollection.displayScale)
+        format.opaque = true
+        let region = convert(bounds, to: window)
+        var captured = false
+        let snapshot = UIGraphicsImageRenderer(size: bounds.size, format: format).image { context in
+            context.cgContext.translateBy(x: -region.minX, y: -region.minY)
+            captured = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+        guard captured, let input = snapshot.cgImage else { return }
+        let scale = format.scale
+        let render = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return nil as CGImage? }
+            return ThinkingEffortBlurRenderer.render(input, scale: scale)
+        }
         captureTask = Task { @MainActor [weak self] in
-            // Let SwiftUI finish layout and hide the controls before taking the crop.
-            await Task.yield()
-            guard let self, !Task.isCancelled else { return }
-            self.onCapture()
-            await Task.yield()
-            guard !Task.isCancelled, let window = self.window else { return }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = self.traitCollection.displayScale
-            format.opaque = true
-            let region = self.convert(self.bounds, to: window)
-            self.imageView.isHidden = true
-            let snapshot = UIGraphicsImageRenderer(size: self.bounds.size, format: format).image { context in
-                context.cgContext.translateBy(x: -region.minX, y: -region.minY)
-                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            let output = await withTaskCancellationHandler {
+                await render.value
+            } onCancel: {
+                render.cancel()
             }
-            self.imageView.isHidden = false
-            guard let input = snapshot.cgImage else {
-                self.onReady()
-                return
-            }
-            let scale = format.scale
-            let renderTask = Task.detached(priority: .userInitiated) {
-                ThinkingEffortBlurRenderer.render(input, scale: scale)
-            }
-            let output = await renderTask.value
-            guard !Task.isCancelled else { return }
-            self.imageView.image = output.map { UIImage(cgImage: $0, scale: scale, orientation: .up) }
-            self.onReady()
+            guard !Task.isCancelled, let self, let output else { return }
+            self.layer.contents = output
         }
     }
 
     func cancelCapture() {
         captureTask?.cancel()
         captureTask = nil
+        layer.contents = nil
     }
 }

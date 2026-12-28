@@ -182,6 +182,37 @@ struct StoreBackupCleanupTests {
         }
     }
 
+    @Test func unsafeDraftDirectoriesAreExcludedFromRestoreAndCleanup() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let manager = FileManager.default
+        let linked = try fixture.backup("LinkedDrafts", valid: true)
+        try manager.createSymbolicLink(at: ChatDraftStore.directory(in: linked.url), withDestinationURL: fixture.directory)
+        let invalid = try fixture.backup("UnexpectedFile", valid: true)
+        let drafts = ChatDraftStore.directory(in: invalid.url)
+        try manager.createDirectory(at: drafts, withIntermediateDirectories: false)
+        try Data().write(to: drafts.appendingPathComponent("Unknown.draft"))
+        let linkedFile = try fixture.backup("LinkedFile", valid: true)
+        let linkedDirectory = ChatDraftStore.directory(in: linkedFile.url)
+        try manager.createDirectory(at: linkedDirectory, withIntermediateDirectories: false)
+        try manager.createSymbolicLink(
+            at: ChatDraftStore.draftFileURL(for: UUID(), storageDirectoryURL: linkedDirectory),
+            withDestinationURL: fixture.storeURL
+        )
+        _ = try fixture.backup("Keep", valid: true)
+        for backup in [linked, invalid, linkedFile] {
+            #expect(throws: StoreBackupCleanupError.self) {
+                try StoreBackupCleanup.delete(backup, storeURL: fixture.storeURL, defaults: fixture.defaults)
+            }
+            StoreRecoveryManager.scheduleRestore(backup, defaults: fixture.defaults)
+            #expect(throws: StoreBackupCleanupError.self) {
+                try StoreRecoveryManager.performPendingRestoreIfNeeded(storeURL: fixture.storeURL, defaults: fixture.defaults)
+            }
+            #expect(manager.fileExists(atPath: backup.url.path))
+            try fixture.expectActiveFilesUnchanged()
+        }
+    }
+
     private struct Fixture {
         let directory: URL
         let storeURL: URL

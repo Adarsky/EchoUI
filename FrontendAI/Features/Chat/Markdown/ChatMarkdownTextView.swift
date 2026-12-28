@@ -10,12 +10,26 @@ final class ChatMarkdownTextView: UITextView {
     private var maskGeneration = 0
 
     override func copy(_ sender: Any?) {
+        guard !concealedRanges.contains(where: { NSIntersectionRange(selectedRange, $0).length > 0 }) else { return }
         let hadSelection = selectedRange.length > 0
-        super.copy(sender)
+        if hadSelection, let source = selectionWithMathSource() {
+            UIPasteboard.general.string = source
+        } else {
+            super.copy(sender)
+        }
         if hadSelection { didCopy() }
     }
 
+    func selectionWithMathSource() -> String? {
+        guard !concealedRanges.contains(where: { NSIntersectionRange(selectedRange, $0).length > 0 }),
+              let text = attributedText, NSMaxRange(selectedRange) <= text.length else { return nil }
+        let selection = text.attributedSubstring(from: selectedRange)
+        guard selection.string.contains("\u{fffc}") else { return nil }
+        return selection.chatTextWithMathSource
+    }
+
     func updateReveal(_ state: ChatTextRevealState) {
+        guard reveal.spans != state.spans || reveal.text != state.text else { return }
         reveal = state
         needsRevealLayout = true
         setNeedsLayout()
@@ -80,5 +94,18 @@ final class ChatMarkdownTextView: UITextView {
         stable.path = stablePath.cgPath
         layer.mask = mask
         CATransaction.commit()
+    }
+}
+
+extension NSAttributedString {
+    var chatTextWithMathSource: String {
+        guard string.contains("\u{fffc}") else { return string }
+        let result = NSMutableString(string: string)
+        enumerateAttribute(.chatMathSource, in: NSRange(location: 0, length: length), options: .reverse) { value, range, _ in
+            if let source = value as? String {
+                result.replaceCharacters(in: range, with: String(repeating: "$\(source)$", count: range.length))
+            }
+        }
+        return result as String
     }
 }

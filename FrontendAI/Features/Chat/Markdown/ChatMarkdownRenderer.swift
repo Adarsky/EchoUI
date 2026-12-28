@@ -25,9 +25,9 @@ struct ChatMarkdownRenderer {
 
         let tail = String(decoding: newSource.utf8.dropFirst(offset), as: UTF8.self)
         let identityOffset = retained.last?.maximumID ?? 0
-        let displaySource = isStreaming ? ChatMarkdownStreamingSource.completing(tail) : tail
-        let parsed = ChatMarkdownParser.parse(displaySource, offset: offset, identityOffset: identityOffset,
-                                              initialSpoiler: retained.last?.spoilerAtEnd ?? .init())
+        let parsed = ChatMarkdownParser.parse(tail, offset: offset, identityOffset: identityOffset,
+                                              initialSpoiler: retained.last?.spoilerAtEnd ?? .init(),
+                                              isStreaming: isStreaming)
             .map { clampingSourceEnd($0, to: newSource.utf8.count) }
         blocks = retained + parsed
         source = newSource

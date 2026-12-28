@@ -2,6 +2,43 @@ import XCTest
 
 final class ChatThemeLibraryUITests: XCTestCase {
     @MainActor
+    func testLegacyCharacterThemeCanBeEditedAndRemovedFromCarousel() throws {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("This test seeds legacy preferences only in a simulator.")
+        #endif
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--branching-chat-ui-testing", "--chat-reopened-story",
+                               "--legacy-character-theme", "-AppleInterfaceStyle", "Dark"]
+        app.launch()
+        app.buttons["Open chat"].tap()
+        app.buttons["chat.header.profile"].tap()
+        let appearance = app.buttons["Chat Appearance"]
+        for _ in 0..<4 where !appearance.isHittable { app.swipeUp() }
+        appearance.tap()
+        app.buttons["This Bot"].tap()
+        let title = "Mira's Theme"
+        let theme = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'appearance.theme.' AND label == %@", title)).firstMatch
+        XCTAssertTrue(theme.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        attach(app, name: "Migrated character theme")
+        app.buttons["appearance.chatThemes"].tap()
+        let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'themeLibrary.edit.' AND label == %@", title)).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        card.tap()
+        let name = app.textFields["themeEditor.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, title)
+        attach(app, name: "Migrated theme editor")
+        app.buttons["themeEditor.save"].tap()
+        app.navigationBars["Chat Themes"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(theme.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        theme.press(forDuration: 0.8)
+        app.buttons["Delete Theme"].tap()
+        app.alerts.buttons["Delete Theme"].tap()
+        XCTAssertTrue(theme.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
     func testSaveTwoThemesAndEditAnAssignedTheme() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -42,6 +79,14 @@ final class ChatThemeLibraryUITests: XCTestCase {
         XCTAssertTrue(original.waitForExistence(timeout: 5))
         XCTAssertTrue(additional.isSelected)
         additional.tap()
+        let editBar = app.navigationBars["Edit Theme"]
+        XCTAssertTrue(editBar.waitForExistence(timeout: 5))
+        XCTAssertFalse(editBar.buttons["More"].exists)
+        let checkmark = editBar.buttons["themeEditor.save"]
+        XCTAssertTrue(checkmark.isHittable)
+        XCTAssertEqual(checkmark.label, "Save")
+        XCTAssertEqual(checkmark.frame.width, checkmark.frame.height, accuracy: 3)
+        attach(app, name: "Theme checkmark")
         let messages = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Your messages")).firstMatch
         messages.tap()
         let width = app.sliders["Width"]
@@ -74,16 +119,23 @@ final class ChatThemeLibraryUITests: XCTestCase {
         XCTAssertFalse(updated.isSelected)
 
         app.buttons["appearance.chatThemes"].tap()
-        for theme in [original, renamed] {
-            theme.tap()
-            let delete = app.buttons["Delete Theme"]
-            if !delete.isHittable {
-                app.navigationBars["Edit Theme"].buttons["More"].tap()
-            }
-            delete.tap()
-            app.alerts.buttons["Delete Theme"].tap()
-            XCTAssertTrue(theme.waitForNonExistence(timeout: 5))
-        }
+        original.tap()
+        let delete = app.buttons["themeEditor.delete"]
+        for _ in 0..<4 where !delete.isHittable { app.swipeUp() }
+        XCTAssertTrue(delete.isHittable)
+        attach(app, name: "Theme delete action")
+        delete.tap()
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(delete.isHittable)
+        delete.tap()
+        app.alerts.buttons["Delete Theme"].tap()
+        XCTAssertTrue(original.waitForNonExistence(timeout: 5))
+        renamed.press(forDuration: 0.8)
+        XCTAssertTrue(app.buttons["Delete Theme"].waitForExistence(timeout: 5))
+        attach(app, name: "Theme actions")
+        app.buttons["Delete Theme"].tap()
+        app.alerts.buttons["Delete Theme"].tap()
+        XCTAssertTrue(renamed.waitForNonExistence(timeout: 5))
     }
 
     @MainActor
@@ -91,6 +143,7 @@ final class ChatThemeLibraryUITests: XCTestCase {
         let name = app.textFields["themeEditor.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["themeEditor.save"].isEnabled)
+        XCTAssertFalse(app.buttons["themeEditor.delete"].exists)
         name.tap()
         name.typeText(title)
         app.buttons["themeEditor.save"].tap()

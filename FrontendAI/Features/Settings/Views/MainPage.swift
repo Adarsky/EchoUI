@@ -5,21 +5,25 @@ import UIKit
 
 struct MainPage: View {
     @State private var showSheetSettings = false
-    @State private var showAPIManagerSheet = false
     @State private var chatNavigationPath: [MainPageRoute] = []
     @State private var openingBotID: UUID?
+    @State private var openingDestination: StoryDestination?
+    @State private var showsStorySearch = false
+    @State private var editingMoment: ChatMoment?
+    @State private var searchSelection: StoryDestination?
     @State private var chatHistoryCache = ChatHistoryCache()
     @State private var showsChatOpenError = false
     @State private var botForFolderAssignment: BotModel?
     @State private var draftsByBotID: [UUID: String] = [:]
     @State private var isArchiveRevealed = false
+    @State private var archivePull = ChatArchivePullState()
     @State private var showsArchiveError = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 
     @State private var botToDelete: BotModel? = nil
     @State private var showDeleteAlert = false
-    @State private var botDeletionError: String?
+    @State private var chatUpdateError: String?
     @State private var checkingAPIStatusServerUUID: UUID? = nil
     @State private var checkingAPIStatusRequestUUID: UUID? = nil
     @AppStorage("showMainHubAPIStatus") private var legacyShowMainHubAPIStatus = true
@@ -27,6 +31,7 @@ struct MainPage: View {
     @AppStorage("mainPageAPIStatusDisplayStyleDidMigrate") private var didMigrateAPIStatusDisplayStyle = false
 
     @AppStorage("chatFoldersEnabled") private var chatFoldersEnabled = true
+    @AppStorage("showSavedMoments") private var showSavedMoments = true
     @AppStorage("selectedChatFolderID") private var selectedChatFolderID = ChatFolder.allFolderID
     @State private var folderNavigationDirection = 1
     @State private var privateChatAccess = PrivateChatAccess()
@@ -41,8 +46,6 @@ struct MainPage: View {
     
     @EnvironmentObject var apiManager: APIManager
     @Query var servers: [APIServer]
-    
-    @Namespace var MainPageGlassEffect
     
     private var activeServerName: String {
         apiManager.selectedServer?.name ?? "No API"
@@ -76,17 +79,6 @@ struct MainPage: View {
         .accessibilityIdentifier("home.apiStatus")
     }
 
-    private var pinnedBots: [BotModel] {
-        ChatFolderOrganization.pinnedBots(from: visibleBots, in: selectedChatFolder)
-    }
-
-    private var regularBots: [BotModel] {
-        ChatListOrdering.byLastConversation(
-            visibleBots.filter { !ChatFolderOrganization.isPinned($0, in: selectedChatFolder) },
-            histories: chatHistories
-        )
-    }
-
     private var selectedChatFolder: ChatFolder? {
         guard chatFoldersEnabled else { return nil }
         guard selectedChatFolderID != ChatFolder.allFolderID else { return nil }
@@ -105,6 +97,16 @@ struct MainPage: View {
 
     private var activeBots: [BotModel] {
         bots.filter { !$0.isArchived }
+    }
+
+    private var searchableIDs: Set<UUID> {
+        if selectedChatFolder?.isPrivate == true {
+            guard privateChatAccess.isUnlocked else { return [] }
+            return Set(bots.filter { selectedChatFolder?.contains(botID: $0.id) == true }.map(\.id))
+        }
+        return Set(PrivateChatVisibility.visibleBots(from: bots, folders: chatFolders, foldersEnabled: false,
+                                                    selectedFolderID: ChatFolder.allFolderID,
+                                                    unlockedPrivateFolderID: nil).map(\.id))
     }
 
     private var archiveScope: ChatArchiveScope {
@@ -133,7 +135,7 @@ struct MainPage: View {
 
     var body: some View {
         NavigationStack(path: $chatNavigationPath) {
-            homePage
+            chatList
                 .navigationTitle("Echo UI")
                 .toolbar {
                     if apiStatusDisplayStyle != .hidden {
@@ -141,6 +143,12 @@ struct MainPage: View {
                             apiStatusLabel.frame(maxWidth: .infinity, alignment: .leading)
                         }
                         ToolbarItem(placement: .subtitle) { apiStatusLabel }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        if !bots.isEmpty {
+                            Button("Search Stories", systemImage: "magnifyingglass") { showsStorySearch = true }
+                                .accessibilityIdentifier("home.search")
+                        }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("Main Menu", systemImage: "line.3.horizontal") {
@@ -157,6 +165,10 @@ struct MainPage: View {
                 .navigationDestination(for: MainPageRoute.self) { route in
                     MainPageDestinationView(route: route, bots: bots, openChat: openChat)
                 }
+        }
+        .overlay(alignment: .top) {
+            ChatArchivePullIndicator(pull: $archivePull)
+                .allowsHitTesting(false)
         }
         .overlay {
             if let openingBotID {
@@ -176,14 +188,26 @@ struct MainPage: View {
                 apiStatusDisplayStyle: $apiStatusDisplayStyleRawValue
             )
         }
-        .sheet(isPresented: $showAPIManagerSheet) {
-            APIManagerView(selectedServer: $apiManager.selectedServer)
-        }
         .sheet(item: $botForFolderAssignment) { bot in
             ChatFolderAssignmentSheet(bot: bot)
         }
+        .sheet(item: $editingMoment) { moment in
+            if canAccess(moment.history.botID) { MomentEditor(moment: moment) }
+        }
+        .sheet(isPresented: $showsStorySearch, onDismiss: {
+            if let searchSelection, searchableIDs.contains(searchSelection.botID) {
+                openStory(searchSelection)
+            }
+            searchSelection = nil
+        }) {
+            StorySearchView(allowed: searchableIDs, isPrivate: selectedChatFolder?.isPrivate == true) { item in
+                searchSelection = item
+                showsStorySearch = false
+            }
+        }
         .onAppear {
             migrateAPIStatusDisplayStyleIfNeeded()
+            ChatAppearancePresetStore.migrateCharacterThemesIfNeeded(for: bots)
             refreshDrafts()
 
             var didMigrateLegacyKeys = false
@@ -219,6 +243,12 @@ struct MainPage: View {
         .onChange(of: folderSignature) { _, _ in
             validateSelectedFolder()
         }
+        .onChange(of: chatFolders.filter(\.isPrivate).flatMap(\.botIDStrings)) { _, _ in
+            apiManager.replySessions.stopInaccessible(canAccess: canAccess)
+        }
+        .onChange(of: chatHistories.count) { oldCount, count in
+            if count < oldCount { apiManager.replySessions.stopDeletedHistories(remaining: chatHistories) }
+        }
         .onChange(of: chatFoldersEnabled) { _, isEnabled in
             if !isEnabled {
                 selectedChatFolderID = ChatFolder.allFolderID
@@ -227,6 +257,7 @@ struct MainPage: View {
         }
         .onChange(of: selectedChatFolderID) { _, folderID in
             openingBotID = nil
+            archivePull.cancel()
             isArchiveRevealed = false
             if !isPrivateFolderID(folderID) {
                 privateChatAccess.lock()
@@ -234,15 +265,24 @@ struct MainPage: View {
         }
         .environment(privateChatAccess)
         .onChange(of: privateChatAccess.isUnlocked) { _, unlocked in
-            if !unlocked { chatHistoryCache = ChatHistoryCache() }
+            if !unlocked {
+                chatHistoryCache = ChatHistoryCache()
+                apiManager.replySessions.stopInaccessible(canAccess: canAccess)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .background else { return }
             openingBotID = nil
+            showDeleteAlert = false
+            botToDelete = nil
             chatHistoryCache = ChatHistoryCache()
             let hadPrivateAccess = privateChatAccess.isUnlocked || privateChatAccess.isAuthenticating
             privateChatAccess.lock()
             if hadPrivateAccess {
+                editingMoment = nil
+                showsStorySearch = false
+                searchSelection = nil
+                openingDestination = nil
                 isArchiveRevealed = false
                 selectedChatFolderID = ChatFolder.allFolderID
                 chatNavigationPath.removeAll()
@@ -265,10 +305,6 @@ struct MainPage: View {
         }
     }
 
-    private func openAPISettings() {
-        showAPIManagerSheet = true
-    }
-
     private func createCharacter() {
         chatNavigationPath.append(.createCharacter)
     }
@@ -282,7 +318,14 @@ struct MainPage: View {
     }
 
     private func openChat(_ botID: UUID) {
+        openingDestination = nil
         openingBotID = botID
+    }
+
+    private func openStory(_ destination: StoryDestination) {
+        guard searchableIDs.contains(destination.botID) else { return }
+        openingDestination = destination
+        openingBotID = destination.botID
     }
 
     private func prepareChat(_ botID: UUID) async {
@@ -293,7 +336,8 @@ struct MainPage: View {
         let wasArchived = bot.isArchived
         do {
             let chat = try await PreparedChat(bot: bot, histories: chatHistories, context: modelContext,
-                                              cache: chatHistoryCache)
+                                              cache: chatHistoryCache, destination: openingDestination,
+                                              sessions: apiManager.replySessions)
             guard !Task.isCancelled, openingBotID == botID, bot.modelContext === modelContext,
                   bot.isArchived == wasArchived, canOpenChat(botID) else { return }
             if let history = chat.history { ChatHistoryReader.remember(history) }
@@ -305,8 +349,11 @@ struct MainPage: View {
     }
 
     private func canOpenChat(_ botID: UUID) -> Bool {
-        !showSheetSettings && !showAPIManagerSheet && botForFolderAssignment == nil && !showDeleteAlert &&
-            PrivateChatVisibility.canAccess(botID: botID, folders: chatFolders, isUnlocked: privateChatAccess.isUnlocked)
+        !showSheetSettings && botForFolderAssignment == nil && !showDeleteAlert && canAccess(botID)
+    }
+
+    private func canAccess(_ botID: UUID) -> Bool {
+        PrivateChatVisibility.canAccess(botID: botID, folders: chatFolders, isUnlocked: privateChatAccess.isUnlocked)
     }
 
     private func openArchive() {
@@ -323,59 +370,26 @@ struct MainPage: View {
     }
 
     private func setArchiveRowRevealed(_ isRevealed: Bool) {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.26)) {
+        let animation: Animation = isRevealed ? .spring(duration: 0.35, bounce: 0.18) : .snappy(duration: 0.22)
+        withAnimation(reduceMotion ? nil : animation) {
             isArchiveRevealed = isRevealed
         }
     }
 
-    private var homePage: some View {
-        VStack(spacing: 0) {
-            chatList
-        }
-    }
-
-    private var mainHeader: some View {
-        GlassEffectContainer {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Echo UI")
-                        .font(.title)
-                        .bold()
-                    if apiStatusDisplayStyle != .hidden {
-                        Button {
-                            openAPISettings()
-                        } label: {
-                            apiStatusLabel
-                        }
-                    }
-                }
-
-                Spacer()
-
-                Button {
-                    openPersonas()
-                } label: {
-                    Image(systemName: "person.circle.fill")
-                        .font(.title3)
-                }
-                .buttonStyle(.glass)
-                .glassEffectUnion(id: 1, namespace: MainPageGlassEffect)
-
-                Button {
-                    showSheetSettings = true
-                } label: {
-                    Image(systemName: "gearshape.fill")
-                        .font(.title3)
-                }
-                .buttonStyle(.glass)
-                .glassEffectUnion(id: 2, namespace: MainPageGlassEffect)
-            }
-        }
-        .padding()
-    }
-
     private var chatList: some View {
-        let historiesByBotID = Dictionary(grouping: chatHistories, by: \.botID)
+        let folder = selectedChatFolder
+        let visible = visibleBots
+        let pinnedBots = ChatFolderOrganization.pinnedBots(from: visible, in: folder)
+        let pinnedIDs = Set(pinnedBots.map(\.id))
+        let regular = visible.filter { !pinnedIDs.contains($0.id) }
+        let showArchive = isArchiveRevealed && canShowArchive
+        let archived = showArchive ? archiveScope.archivedBots(
+            from: bots, folders: chatFolders, isPrivateAccessUnlocked: privateChatAccess.isUnlocked
+        ) : []
+        let order = ChatListOrdering(bots: visible + archived, histories: chatHistories,
+                                     collectMomentsFor: showSavedMoments ? Set(visible.map(\.id)) : [])
+        let regularBots = order.byLastConversation(regular)
+
         return List {
             if chatFoldersEnabled && !bots.isEmpty {
                 FolderPickerView(
@@ -393,14 +407,8 @@ struct MainPage: View {
                 .listRowSeparator(.hidden)
             }
 
-            if isArchiveRevealed && canShowArchive {
-                let archivedBots = archiveScope.archivedBots(
-                    from: bots,
-                    folders: chatFolders,
-                    isPrivateAccessUnlocked: privateChatAccess.isUnlocked
-                )
-                let archiveNames = ChatListOrdering.byLastConversation(archivedBots, histories: chatHistories)
-                    .map(\.name)
+            if showArchive {
+                let archiveNames = order.byLastConversation(archived).map(\.name)
                 ChatArchiveEntryRow(
                     names: archiveNames,
                     openArchive: openArchive,
@@ -408,55 +416,52 @@ struct MainPage: View {
                 )
             }
 
-            if bots.isEmpty {
-                Text("Tap the plus button to create a new character.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .listRowSeparator(.hidden)
-            } else if visibleBots.isEmpty {
-                Text(emptyFolderMessage)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .listRowSeparator(.hidden)
+            if !order.moments.isEmpty {
+                HomeMoments(moments: order.moments, open: openStory) { editingMoment = $0 }
                     .id(selectedChatFolderID)
-                    .transition(chatFolderListTransition)
-            } else if pinnedBots.isEmpty {
-                ForEach(regularBots) { bot in
-                    chatRow(for: bot, histories: historiesByBotID[bot.id] ?? [])
-                        .id(chatListAnimationID(for: bot))
-                        .transition(chatFolderListTransition)
-                }
+            }
+
+            if pinnedBots.isEmpty {
+                chatRows(regularBots, order: order)
             } else {
-                Section() {
-                    ForEach(pinnedBots) { bot in
-                        chatRow(for: bot, histories: historiesByBotID[bot.id] ?? [])
-                            .id(chatListAnimationID(for: bot))
-                            .transition(chatFolderListTransition)
-                    }
-                    .onMove { source, destination in
-                        movePinnedBots(from: source, to: destination)
-                    }
+                Section {
+                    chatRows(pinnedBots, order: order)
+                        .onMove { source, destination in
+                            movePinnedBots(pinnedBots, in: folder, from: source, to: destination)
+                        }
                 }
 
                 if !regularBots.isEmpty {
                     Section("All chats") {
-                        ForEach(regularBots) { bot in
-                            chatRow(for: bot, histories: historiesByBotID[bot.id] ?? [])
-                                .id(chatListAnimationID(for: bot))
-                                .transition(chatFolderListTransition)
-                        }
+                        chatRows(regularBots, order: order)
                     }
                 }
             }
         }
         .listStyle(.plain)
+        .overlay {
+            if visible.isEmpty && !showArchive {
+                VStack(spacing: 14) {
+                    Image(systemName: bots.isEmpty ? "bubble.left.and.text.bubble.right" : "folder")
+                        .font(.largeTitle).foregroundStyle(.tertiary)
+                    Text(bots.isEmpty ? "Time to add someone new!" : emptyFolderMessage)
+                        .font(.headline).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    if bots.isEmpty {
+                        Button("Add Character", systemImage: "plus", action: createCharacter)
+                            .buttonStyle(.borderedProminent)
+                            .accessibilityIdentifier("home.add-character")
+                    }
+                }
+                .padding()
+            }
+        }
         .modifier(ChatArchivePullGesture(
             isEnabled: canShowArchive,
             isRevealed: isArchiveRevealed,
+            pull: $archivePull,
             onReveal: showArchiveRow,
             onHide: hideArchiveRow
         ))
-        .sensoryFeedback(.selection, trigger: isArchiveRevealed) { _, isRevealed in isRevealed }
         .animation(.snappy(duration: 0.28), value: selectedChatFolderID)
         .alert("Could Not Archive Chat", isPresented: $showsArchiveError) {
             Button("OK", role: .cancel) {}
@@ -467,7 +472,7 @@ struct MainPage: View {
             Button("Yes, delete", role: .destructive) {
                 deleteBot(bot)
             }
-            Button("Cancel", role: .cancel) { }
+            Button("Cancel", role: .cancel) { botToDelete = nil }
         } message: { bot in
             Text("Bot \(bot.name) will be destroyed.")
         }
@@ -477,15 +482,15 @@ struct MainPage: View {
             Text(privateFolderAuthenticationMessage)
         }
         .alert(
-            "Could Not Delete Chat",
+            "Could Not Update Chat",
             isPresented: Binding(
-                get: { botDeletionError != nil },
-                set: { if !$0 { botDeletionError = nil } }
+                get: { chatUpdateError != nil },
+                set: { if !$0 { chatUpdateError = nil } }
             )
         ) {
-            Button("OK", role: .cancel) { botDeletionError = nil }
+            Button("OK", role: .cancel) { chatUpdateError = nil }
         } message: {
-            Text(botDeletionError ?? "The chat could not be deleted.")
+            Text(chatUpdateError ?? "The chat could not be updated.")
         }
     }
 
@@ -495,28 +500,27 @@ struct MainPage: View {
     }
 
     private func folderCount(_ folder: ChatFolder?) -> Int {
-        PrivateChatVisibility.visibleBots(
-            from: activeBots,
-            folders: chatFolders,
-            foldersEnabled: true,
-            selectedFolderID: folder?.id.uuidString ?? ChatFolder.allFolderID,
-            unlockedPrivateFolderID: privateChatAccess.isUnlocked ? selectedChatFolderID : nil
-        ).count
+        PrivateChatVisibility.activeFolderCount(
+            folder, bots: bots, folders: chatFolders, isUnlocked: privateChatAccess.isUnlocked
+        )
     }
 
-    private func chatListAnimationID(for bot: BotModel) -> String {
-        "\(selectedChatFolderID)-\(bot.id.uuidString)"
+    private func chatRows(_ bots: [BotModel], order: ChatListOrdering) -> some DynamicViewContent {
+        ForEach(bots) { bot in
+            chatRow(for: bot, preview: order.preview(for: bot))
+                .id("\(selectedChatFolderID)-\(bot.id.uuidString)")
+                .transition(chatFolderListTransition)
+        }
     }
-    
-    @ViewBuilder
-    private func chatRow(for bot: BotModel, histories: [ChatHistory]) -> some View {
-        let preview = latestChatPreview(for: bot, histories: histories)
+
+    private func chatRow(for bot: BotModel, preview: ChatPreviewData) -> some View {
         ChatListRow(
             title: bot.name,
             subtitle: preview.subtitle,
             date: preview.dateText,
             isPinned: ChatFolderOrganization.isPinned(bot, in: selectedChatFolder),
             draft: draftsByBotID[bot.id],
+            isGenerating: apiManager.replySessions.isGenerating(for: bot.id),
             avatarImage: bot.avatarImage
         )
         .contentShape(Rectangle())
@@ -545,6 +549,7 @@ struct MainPage: View {
             .tint(.orange)
 
             Button(role: .destructive) {
+                guard canAccess(bot.id) else { return }
                 botToDelete = bot
                 showDeleteAlert = true
             } label: {
@@ -573,11 +578,7 @@ struct MainPage: View {
     }
 
     private func archiveChat(_ bot: BotModel) {
-        guard PrivateChatVisibility.canAccess(
-            botID: bot.id,
-            folders: chatFolders,
-            isUnlocked: privateChatAccess.isUnlocked
-        ) else { return }
+        guard canAccess(bot.id) else { return }
         bot.isArchived = true
         do {
             try modelContext.save()
@@ -599,6 +600,8 @@ struct MainPage: View {
 
     @MainActor
     private func deleteBot(_ bot: BotModel) {
+        guard botToDelete === bot, bot.modelContext === modelContext, canAccess(bot.id) else { return }
+        botToDelete = nil
         let botID = bot.id
 
         do {
@@ -608,10 +611,11 @@ struct MainPage: View {
             }
             modelContext.delete(bot)
             try modelContext.save()
+            apiManager.replySessions.cancelAll(for: botID)
             _ = ChatDraftStore.removeDraft(for: botID)
         } catch {
             modelContext.rollback()
-            botDeletionError = error.localizedDescription
+            chatUpdateError = error.localizedDescription
         }
     }
 
@@ -630,19 +634,27 @@ struct MainPage: View {
     }
 
     private func togglePinned(_ bot: BotModel) {
+        guard bot.modelContext === modelContext, canAccess(bot.id) else { return }
         ChatFolderOrganization.togglePin(bot, in: selectedChatFolder, bots: bots)
-        try? modelContext.save()
+        savePins()
     }
 
-    private func movePinnedBots(from source: IndexSet, to destination: Int) {
-        var orderedPinnedBots = pinnedBots
-        orderedPinnedBots.move(fromOffsets: source, toOffset: destination)
-        applyPinnedOrder(orderedPinnedBots)
-        try? modelContext.save()
+    private func movePinnedBots(_ pinned: [BotModel], in folder: ChatFolder?, from source: IndexSet, to destination: Int) {
+        guard folder?.id == selectedChatFolder?.id,
+              pinned.allSatisfy({ $0.modelContext === modelContext && canAccess($0.id) }) else { return }
+        var ordered = pinned
+        ordered.move(fromOffsets: source, toOffset: destination)
+        ChatFolderOrganization.applyPinnedOrder(ordered, in: folder, bots: bots)
+        savePins()
     }
 
-    private func applyPinnedOrder(_ orderedPinnedBots: [BotModel]) {
-        ChatFolderOrganization.applyPinnedOrder(orderedPinnedBots, in: selectedChatFolder, bots: bots)
+    private func savePins() {
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            chatUpdateError = error.localizedDescription
+        }
     }
 
     private func validateSelectedFolder() {
@@ -697,103 +709,6 @@ struct MainPage: View {
     }
 }
 
-struct ChatPreviewData {
-    let subtitle: String
-    let dateText: String
-}
-
-func latestChatPreview(for bot: BotModel, histories: [ChatHistory]) -> ChatPreviewData {
-    let latest = histories.lazy.compactMap(lastVisiblePreview).max { $0.date < $1.date }
-    guard let latest else {
-        return ChatPreviewData(subtitle: "No messages yet", dateText: formattedMainPageDate(from: bot.date))
-    }
-
-    let prefix = latest.message.isUser ? "You: " : "\(bot.name): "
-    let content = normalizedMainPagePreviewText(from: latest.content)
-    let full = prefix + content
-    let dateText = formattedMainPageDate(latest.date)
-    return ChatPreviewData(subtitle: full, dateText: dateText)
-}
-
-private typealias PreviewMessage = (message: ChatMessageEntity, date: Date, content: String)
-
-private func lastVisiblePreview(in history: ChatHistory) -> PreviewMessage? {
-    let messages = history.messages
-    guard let latest = messages.max(by: { $0.index < $1.index }) else { return nil }
-
-    func preview(_ message: ChatMessageEntity) -> PreviewMessage? {
-        let content = message.displayText
-        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return (message, message.timestamp ?? history.date, content)
-    }
-
-    if let candidate = preview(latest) { return candidate }
-    // Older stores can have blank trailing messages. A stable sort preserves ties by index.
-    for message in messages.sorted(by: { $0.index > $1.index }).dropFirst() {
-        if let candidate = preview(message) { return candidate }
-    }
-    return nil
-}
-
-private func normalizedMainPagePreviewText(from text: String) -> String {
-    text
-        .split(whereSeparator: \.isWhitespace)
-        .joined(separator: " ")
-}
-
-private func formattedMainPageDate(from storedDate: String) -> String {
-    guard let date = parsedStoredBotDate(storedDate) else {
-        return storedDate
-    }
-
-    return formattedMainPageDate(date)
-}
-
-private func parsedStoredBotDate(_ storedDate: String) -> Date? {
-    let formats = [
-        DateFormatter.Style.medium,
-        DateFormatter.Style.short
-    ]
-
-    for dateStyle in formats {
-        let formatter = DateFormatter()
-        formatter.dateStyle = dateStyle
-        formatter.timeStyle = .none
-
-        if let date = formatter.date(from: storedDate) {
-            return date
-        }
-    }
-
-    return nil
-}
-
-private func formattedMainPageDate(_ date: Date, relativeTo now: Date = Date()) -> String {
-    let calendar = Calendar.current
-
-    if date >= now.addingTimeInterval(-24 * 60 * 60) {
-        return mainPageDateFormatter("HH:mm").string(from: date)
-    }
-
-    if let weekAgo = calendar.date(byAdding: .day, value: -7, to: now), date >= weekAgo {
-        return mainPageDateFormatter("EEE").string(from: date)
-    }
-
-    if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
-        return mainPageDateFormatter("d/M").string(from: date)
-    }
-
-    return mainPageDateFormatter("d/M/yy").string(from: date)
-}
-
-private func mainPageDateFormatter(_ dateFormat: String) -> DateFormatter {
-    let formatter = DateFormatter()
-    formatter.dateFormat = dateFormat
-    return formatter
-}
-
-
-
 #Preview("Empty Chats") {
     MainPage()
         .modelContainer(mainPagePreviewContainer())
@@ -823,16 +738,7 @@ private enum MainPagePreviewSeed {
 
 @MainActor
 private func mainPagePreviewContainer(seed: MainPagePreviewSeed = .empty) -> ModelContainer {
-    let schema = Schema([
-        BotModel.self,
-        APIServer.self,
-        ChatHistory.self,
-        ChatFolder.self,
-        ChatMessageEntity.self,
-        PersonaModel.self
-    ])
-    let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
-    let container = try! ModelContainer(for: schema, configurations: [configuration])
+    let container = StoreSchema.previewContainer()
     let context = container.mainContext
 
     switch seed {

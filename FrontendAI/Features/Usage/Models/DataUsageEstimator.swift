@@ -2,13 +2,7 @@ import Foundation
 
 enum DataUsageEstimator {
     static func estimatedTrafficByteCount(for message: ChatMessageEntity) -> Int {
-        var byteCount = 512
-        byteCount += message.text.utf8.count
-
-        if let variants = message.variants {
-            byteCount += variants.reduce(0) { $0 + $1.utf8.count }
-        }
-
-        return byteCount
+        let files = message.attachments.reduce(0) { $0 + ($1.kind == .text ? $1.byteCount : 4 * (($1.byteCount + 2) / 3)) }
+        return message.usageTexts.reduce(512 + files) { $0 + $1.utf8.count }
     }
 }

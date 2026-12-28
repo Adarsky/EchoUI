@@ -2,6 +2,45 @@ import XCTest
 
 final class MarkdownUITests: XCTestCase {
     @MainActor
+    func testSavedInlineMathActivatesSelectionWithoutMovingTable() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--streaming-chat-ui-testing", "--chat-header-avatar", "--chat-table-math-preview",
+                               "-AppleInterfaceStyle", "Dark"]
+        app.launchEnvironment["CHAT_TEST_WIDTH"] = "full"
+        app.launch()
+        let caption = renderedText(#"The discriminant $\Delta = b^2 - 4ac$ tells us about the nature of the roots:"#, in: app)
+        XCTAssertTrue(caption.waitForExistence(timeout: 5))
+        let labels = ["Condition", "Two distinct real roots", "One repeated real root", "Two complex conjugate roots"]
+            .map { renderedText($0, in: app) }
+        let frames = labels.map(\.frame)
+        let chat = app.scrollViews["chat.messages"]
+        let previousCount = chat.textViews.count
+        attachScreenshot(app, name: "Quadratic formula and table")
+        caption.tap()
+        XCTAssertGreaterThan(chat.textViews.count, previousCount)
+        for (label, frame) in zip(labels, frames) {
+            XCTAssertTrue(label.isHittable)
+            XCTAssertEqual(label.frame.minY, frame.minY, accuracy: 0.5)
+            XCTAssertEqual(label.frame.minX, frame.minX, accuracy: 0.5)
+        }
+        attachScreenshot(app, name: "Selectable quadratic formula")
+    }
+
+    @MainActor
+    func testMathFitsInChatAndKeepsAccessibleSource() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--streaming-chat-ui-testing", "--chat-math-preview"]
+        app.launch()
+        let series = app.images[#"\sum_{k=1}^{n} k = \frac{n(n+1)}{2}"#]
+        XCTAssertTrue(series.waitForExistence(timeout: 5))
+        XCTAssertTrue(series.isHittable)
+        XCTAssertTrue(app.images[#"\int_0^1 x\,dx = \frac{1}{2}"#].exists)
+        XCTAssertFalse(app.scrollViews["chat.math.display-scroll"].exists)
+        attachScreenshot(app, name: "Inline and display equations")
+    }
+
+    @MainActor
     func testListItemsUseMessageWidthAndStartBesideTheirMarkers() {
         continueAfterFailure = false
         let app = XCUIApplication()

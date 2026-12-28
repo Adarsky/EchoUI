@@ -27,12 +27,14 @@ enum ChatAppearanceStorageKeys {
     static let wallpaperBlurEnabled = "chatWallpaperBlurEnabled"
     static let wallpaperBlurRadius = "chatWallpaperBlurRadius"
     static let wallpaperTintOpacity = "chatWallpaperTintOpacity"
+    static let snowEnabled = "chatSnowEnabled"
     // The old key controlled a block-only effect that defaulted off.
     static let messageTextFadeInEnabled = "chatStreamingTextFadeInEnabled"
     static let messageMaterial = "chatMessageMaterial"
     static let notificationMaterial = "chatNotificationMaterial"
     static let appearanceRevision = "chatAppearanceRevision"
     static let appearancePresets = "chatAppearancePresets"
+    static let migratedCharacterThemes = "chatMigratedCharacterThemesV1"
     static let globalPresetID = "chatGlobalAppearancePresetID"
     static let botAppearancePrefix = "chatBotAppearance."
     static let chatAppearancePrefix = "chatSessionAppearance."
@@ -64,6 +66,7 @@ enum ChatAppearanceDefaults {
     static let wallpaperTintOpacity: Double = 0.14
     static let minWallpaperTintOpacity: Double = 0.0
     static let maxWallpaperTintOpacity: Double = 0.7
+    static let snowEnabled = false
     static let messageTextFadeInEnabled: Bool = true
     static let messageMaterial: ChatSurfaceMaterial = .ultraThinMaterial
     static let notificationMaterial: ChatSurfaceMaterial = .glass
@@ -94,41 +97,6 @@ enum ChatStreamingDefaults {
 
     static func clampedChunkFlushIntervalMs(_ value: Double) -> Double {
         min(max(value, minChunkFlushIntervalMs), maxChunkFlushIntervalMs)
-    }
-}
-
-enum ChatInputBarStorageKeys {
-    static let sendButtonStyle = "chatInputBarSendButtonStyle"
-}
-
-enum ChatInputBarSendButtonStyle: String, CaseIterable, Identifiable {
-    case capsule
-    case circle
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .capsule:
-            return "Capsule"
-        case .circle:
-            return "Circle"
-        }
-    }
-
-    var buttonWidth: CGFloat {
-        switch self {
-        case .capsule:
-            return 50
-        case .circle:
-            return 40
-        }
-    }
-
-    static let defaultValue: ChatInputBarSendButtonStyle = .capsule
-
-    static func value(from rawValue: String) -> ChatInputBarSendButtonStyle {
-        ChatInputBarSendButtonStyle(rawValue: rawValue) ?? defaultValue
     }
 }
 
@@ -390,6 +358,11 @@ struct ChatAppearanceSnapshot: Codable, Equatable {
             : botMessageFullWidth && clampedBotMessageBubbleWidthRatio == 1
     }
 
+    var needsReadingMask: Bool {
+        userBubbleTransparent || botBubbleTransparent ||
+            usesFullWidthLayout(isUser: true) || usesFullWidthLayout(isUser: false)
+    }
+
     var clampedUserMessageBubbleCornerRadius: Double {
         ChatAppearanceDefaults.clampedMessageBubbleCornerRadius(userMessageBubbleCornerRadius)
     }
@@ -450,6 +423,8 @@ struct ChatAppearancePreset: Codable, Equatable, Identifiable {
     var name: String
     var createdAt: Date
     var appearance: ChatAppearanceSnapshot
+    // Auto-generated names may identify a character in the locked Private folder.
+    var migratedBotID: UUID?
 
     init(
         id: UUID = UUID(),
@@ -482,9 +457,30 @@ enum ChatAppearanceStore {
         return .global
     }
 
-    static func chatID(botID: UUID, firstMessageID: UUID?) -> String? {
+    static func chatID(botID: UUID, historyID: UUID? = nil, firstMessageID: UUID?) -> String? {
+        if let historyID {
+            return "\(botID.uuidString.lowercased()).history.\(historyID.uuidString.lowercased())"
+        }
         guard let firstMessageID else { return nil }
         return "\(botID.uuidString.lowercased()).\(firstMessageID.uuidString.lowercased())"
+    }
+
+    /// Move both preset references and custom snapshots to a key that survives message deletion.
+    @discardableResult
+    static func migrateChatID(botID: UUID, historyID: UUID?, firstMessageID: UUID?,
+                              defaults: UserDefaults = .standard) -> String? {
+        let id = chatID(botID: botID, historyID: historyID, firstMessageID: firstMessageID)
+        guard let id, historyID != nil, let legacy = chatID(botID: botID, firstMessageID: firstMessageID)
+        else { return id }
+        ChatAppearancePresetStore.mutationLock.lock()
+        defer { ChatAppearancePresetStore.mutationLock.unlock() }
+        let oldKey = chatOverrideKey(legacy)
+        let newKey = chatOverrideKey(id)
+        if let assignment = defaults.object(forKey: oldKey), defaults.object(forKey: newKey) == nil {
+            defaults.set(assignment, forKey: newKey)
+            defaults.removeObject(forKey: oldKey)
+        }
+        return id
     }
 
     static func snapshot(
